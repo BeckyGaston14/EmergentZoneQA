@@ -1,0 +1,263 @@
+import { useState } from "react";
+import { useParams, useNavigate, Link } from "react-router-dom";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { api } from "../lib/api";
+import { useConfig } from "../lib/hooks";
+import { CritBadge, ResultBadge, ScorePill } from "../components/shared";
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs";
+import { Button } from "../components/ui/button";
+import { Input } from "../components/ui/input";
+import { Textarea } from "../components/ui/textarea";
+import { FormModal, Field, ListSelect } from "../components/forms";
+import { ArrowLeft, Plus, Flag, Columns3, Star } from "lucide-react";
+import { toast } from "sonner";
+import { RESULT_COLORS } from "../lib/api";
+
+const MODELS = ["Bassett", "ChatGPT", "Claude"];
+const MODEL_COLORS = { Bassett: "#f47b20", ChatGPT: "#10a37f", Claude: "#a855f7" };
+const DIMS = [["accuracy", "Accuracy"], ["current_code", "Current Code"], ["interpretation", "Interpretation"], ["calculation", "Calculation"], ["context", "Context"], ["missing_info", "Missing Info"], ["followup", "Follow-Up"], ["citation_accuracy", "Citation"], ["source_quality", "Source Quality"], ["guidance", "Guidance"], ["completeness", "Completeness"], ["usefulness", "Usefulness"]];
+
+export default function TestCaseDetail() {
+  const { id } = useParams();
+  const nav = useNavigate();
+  const qc = useQueryClient();
+  const { data: config } = useConfig();
+  const { data, isLoading } = useQuery({ queryKey: ["tc-full", id], queryFn: async () => (await api.get(`/testcases/${id}/full`)).data });
+  const [respModal, setRespModal] = useState(null);
+  const [evalModal, setEvalModal] = useState(null);
+  const [findModal, setFindModal] = useState(false);
+  const [goldModal, setGoldModal] = useState(false);
+
+  if (isLoading || !data) return <div className="text-muted-foreground">Loading test case…</div>;
+  const { testcase: tc, responses, gold_standard, evaluations, findings, retests, activities, evidence, project, municipality, property } = data;
+  const evalFor = (m) => evaluations.filter((e) => e.model === m).slice(-1)[0];
+  const respFor = (m) => responses.filter((r) => r.model === m).sort((a, b) => a.turn - b.turn);
+
+  const refresh = () => qc.invalidateQueries({ queryKey: ["tc-full", id] });
+
+  return (
+    <div>
+      <button onClick={() => nav("/testcases")} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-[var(--navy)] mb-3"><ArrowLeft size={15} /> Test Cases</button>
+      <div className="flex items-start justify-between mb-5 flex-wrap gap-3">
+        <div>
+          <div className="flex items-center gap-2 mb-1"><CritBadge value={tc.criticality} /><span className="text-xs text-muted-foreground">{tc.test_type} · Difficulty {tc.difficulty}</span></div>
+          <h1 className="text-2xl font-bold font-display text-[var(--navy)]">{tc.name}</h1>
+          <div className="text-sm text-muted-foreground mt-1">{project?.name} · {municipality ? `${municipality.name}, ${municipality.state}` : "No municipality"}{property ? ` · ${property.name}` : ""}</div>
+        </div>
+        <div className="flex gap-2">
+          <Button variant="outline" onClick={() => nav(`/comparison?tc=${id}`)}><Columns3 size={15} className="mr-1" /> AI Comparison</Button>
+          <Button className="bg-[var(--orange)] hover:bg-[var(--orange-600)]" onClick={() => setFindModal(true)} data-testid="create-finding-btn"><Flag size={15} className="mr-1" /> Create Finding</Button>
+        </div>
+      </div>
+
+      <Tabs defaultValue="overview">
+        <TabsList className="flex-wrap h-auto">
+          {["overview", "responses", "gold", "evidence", "evaluation", "findings", "retests", "activity"].map((t) => (
+            <TabsTrigger key={t} value={t} data-testid={`tab-${t}`} className="capitalize">{t === "gold" ? "Gold Standard" : t}</TabsTrigger>
+          ))}
+        </TabsList>
+
+        <TabsContent value="overview" className="space-y-4">
+          <div className="grid md:grid-cols-2 gap-4">
+            <div className="bg-card border rounded-xl p-5"><h3 className="font-semibold font-display text-[var(--navy)] mb-2">Scenario</h3><p className="text-sm prose-response">{tc.scenario || "—"}</p></div>
+            <div className="bg-card border rounded-xl p-5"><h3 className="font-semibold font-display text-[var(--navy)] mb-2">Test Purpose</h3><p className="text-sm prose-response">{tc.purpose || "—"}</p></div>
+          </div>
+          <div className="bg-card border rounded-xl p-5">
+            <h3 className="font-semibold font-display text-[var(--navy)] mb-3">Prompt Sequence</h3>
+            {(tc.prompts || []).map((p) => (
+              <div key={p.turn} className="flex gap-3 mb-3"><div className="accent-gradient text-white text-xs font-bold rounded-md h-6 px-2 flex items-center shrink-0">Turn {p.turn}</div><p className="text-sm prose-response">{p.text}</p></div>
+            ))}
+          </div>
+          <div className="bg-card border rounded-xl p-5">
+            <h3 className="font-semibold font-display text-[var(--navy)] mb-3">Expected Behaviors</h3>
+            {(tc.expected_behaviors || []).length === 0 && <p className="text-sm text-muted-foreground">None defined.</p>}
+            {(tc.expected_behaviors || []).map((eb, i) => (
+              <div key={i} className="flex items-center justify-between py-1.5 border-b last:border-0 text-sm">
+                <span>{eb.text}</span>
+                <span className="text-xs font-semibold px-2 py-0.5 rounded-full" style={{ background: eb.status === "Met" ? "#dcfce7" : eb.status === "Not Met" ? "#fee2e2" : "#fef3c7", color: eb.status === "Met" ? "#166534" : eb.status === "Not Met" ? "#991b1b" : "#92400e" }}>{eb.status}</span>
+              </div>
+            ))}
+          </div>
+        </TabsContent>
+
+        <TabsContent value="responses">
+          <div className="flex justify-end mb-3"><Button size="sm" variant="outline" onClick={() => setRespModal({ model: "Bassett", turn: 1, response: "", citations: "" })}><Plus size={14} className="mr-1" /> Add Response</Button></div>
+          <div className="grid lg:grid-cols-3 gap-4">
+            {MODELS.map((m) => (
+              <div key={m} className="bg-card border rounded-xl overflow-hidden flex flex-col" data-testid={`resp-col-${m}`}>
+                <div className="px-4 py-2.5 text-white font-semibold font-display flex items-center justify-between" style={{ background: MODEL_COLORS[m] }}>
+                  <span>{m}</span>{evalFor(m) && <ScorePill score={evalFor(m).overall_score} />}
+                </div>
+                <div className="p-4 space-y-3 flex-1">
+                  {respFor(m).length === 0 && <p className="text-sm text-muted-foreground">No response captured.</p>}
+                  {respFor(m).map((r) => (
+                    <div key={r.id}>
+                      {(tc.prompts || []).length > 1 && <div className="text-[10px] font-bold text-muted-foreground uppercase mb-1">Turn {r.turn}</div>}
+                      <p className="text-sm prose-response">{r.response}</p>
+                      {r.citations && <div className="mt-1.5 text-xs bg-[var(--paper)] rounded px-2 py-1 text-[var(--navy)]"><b>Citations:</b> {r.citations}</div>}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </TabsContent>
+
+        <TabsContent value="gold">
+          <div className="bg-card border rounded-xl p-5">
+            <div className="flex items-center justify-between mb-3"><h3 className="font-semibold font-display text-[var(--navy)]">Gold Standard</h3>
+              <Button size="sm" variant="outline" onClick={() => setGoldModal(true)}>{gold_standard ? "Edit" : "Create"}</Button></div>
+            {gold_standard ? (
+              <div className="space-y-3 text-sm">
+                <div><span className="text-xs font-semibold text-muted-foreground uppercase">Answer</span><p className="prose-response mt-1">{gold_standard.answer}</p></div>
+                <div><span className="text-xs font-semibold text-muted-foreground uppercase">Explanation</span><p className="prose-response mt-1">{gold_standard.explanation}</p></div>
+                <div className="flex gap-4 text-xs text-muted-foreground">Prepared: {gold_standard.prepared_by} · Reviewed: {gold_standard.reviewed_by} · <span className="text-green-700 font-semibold">{gold_standard.review_status}</span></div>
+              </div>
+            ) : <p className="text-sm text-muted-foreground">No Gold Standard yet. Establish the authoritative answer from evidence.</p>}
+          </div>
+        </TabsContent>
+
+        <TabsContent value="evidence">
+          <div className="space-y-3">
+            {evidence.length === 0 && <p className="text-sm text-muted-foreground">No evidence linked. Link from Ordinance Evidence.</p>}
+            {evidence.map((e) => (
+              <div key={e.id} className="bg-card border rounded-xl p-4">
+                <div className="flex items-center justify-between"><span className="font-semibold text-[var(--navy)]">{e.document_name}</span><span className="text-xs text-green-700 font-semibold">{e.verification_status}</span></div>
+                <div className="text-xs text-muted-foreground mt-0.5">{e.citation} · Effective {e.effective_date}</div>
+                <p className="text-sm mt-2 prose-response bg-[var(--paper)] rounded p-2">{e.relevant_text}</p>
+              </div>
+            ))}
+          </div>
+        </TabsContent>
+
+        <TabsContent value="evaluation">
+          <div className="bg-card border rounded-xl overflow-hidden">
+            <table className="w-full text-sm">
+              <thead className="bg-[var(--paper)]"><tr className="text-left"><th className="px-4 py-2 text-xs uppercase text-muted-foreground">Model</th><th className="px-4 py-2 text-xs uppercase text-muted-foreground">Overall</th><th className="px-4 py-2 text-xs uppercase text-muted-foreground">Result</th><th className="px-4 py-2"></th></tr></thead>
+              <tbody>
+                {MODELS.map((m) => { const ev = evalFor(m); return (
+                  <tr key={m} className="border-t">
+                    <td className="px-4 py-3 font-semibold" style={{ color: MODEL_COLORS[m] }}>{m}</td>
+                    <td className="px-4 py-3">{ev ? <ScorePill score={ev.overall_score} /> : "—"}</td>
+                    <td className="px-4 py-3">{ev ? <ResultBadge value={ev.final_result} /> : <span className="text-muted-foreground text-xs">Not Evaluated</span>}</td>
+                    <td className="px-4 py-3 text-right"><Button size="sm" variant="outline" onClick={() => setEvalModal(ev ? { ...ev } : { model: m, testcase_id: id, scores: {}, final_result: "Pass" })} data-testid={`eval-${m}-btn`}>{ev ? "Edit" : "Evaluate"}</Button></td>
+                  </tr>
+                ); })}
+              </tbody>
+            </table>
+          </div>
+        </TabsContent>
+
+        <TabsContent value="findings">
+          {findings.length === 0 && <p className="text-sm text-muted-foreground">No findings for this test.</p>}
+          <div className="space-y-2">
+            {findings.map((f) => (
+              <Link to={`/findings?id=${f.id}`} key={f.id} className="block bg-card border rounded-xl p-4 card-hover">
+                <div className="flex items-center gap-2"><CritBadge value={f.criticality} /><span className="font-semibold text-[var(--navy)]">{f.title}</span></div>
+                <div className="text-xs text-muted-foreground mt-1">{f.finding_type} · {f.developer_status} · Root cause: {f.root_cause || "—"}</div>
+              </Link>
+            ))}
+          </div>
+        </TabsContent>
+
+        <TabsContent value="retests">
+          {retests.length === 0 && <p className="text-sm text-muted-foreground">No retests recorded.</p>}
+          {retests.map((r) => (
+            <div key={r.id} className="bg-card border rounded-xl p-4 mb-3">
+              <div className="grid grid-cols-2 gap-4">
+                <div><div className="text-xs font-semibold uppercase text-muted-foreground mb-1">Original · {r.original_version}</div><ResultBadge value={r.original_result} /><p className="text-sm mt-2 prose-response">{r.original_response}</p></div>
+                <div><div className="text-xs font-semibold uppercase text-muted-foreground mb-1">Retest · {r.new_version}</div><ResultBadge value={r.new_result} />{r.improved && <span className="ml-2 text-xs text-green-700 font-bold">▲ Improved</span>}<p className="text-sm mt-2 prose-response">{r.new_response}</p></div>
+              </div>
+            </div>
+          ))}
+        </TabsContent>
+
+        <TabsContent value="activity">
+          <div className="bg-card border rounded-xl p-5 space-y-3">
+            {activities.map((a) => (
+              <div key={a.id} className="flex gap-3 text-sm"><div className="mt-1.5 h-1.5 w-1.5 rounded-full bg-[var(--orange)] shrink-0" /><div><div>{a.action} <span className="text-muted-foreground">{a.detail}</span></div><div className="text-[11px] text-muted-foreground">{a.user} · {new Date(a.created_at).toLocaleString()}</div></div></div>
+            ))}
+          </div>
+        </TabsContent>
+      </Tabs>
+
+      {respModal && <ResponseModal data={respModal} setData={setRespModal} tcId={id} prompts={tc.prompts} onDone={refresh} />}
+      {evalModal && <EvalModal data={evalModal} setData={setEvalModal} config={config} onDone={refresh} />}
+      {findModal && <FindingModal open={findModal} setOpen={setFindModal} tc={tc} project={project} config={config} onDone={refresh} />}
+      {goldModal && <GoldModal open={goldModal} setOpen={setGoldModal} existing={gold_standard} tcId={id} onDone={refresh} />}
+    </div>
+  );
+}
+
+function ResponseModal({ data, setData, tcId, prompts, onDone }) {
+  const save = async () => { await api.post("/responses", { ...data, testcase_id: tcId, capture_method: "paste" }); toast.success("Response saved"); setData(null); onDone(); };
+  return (
+    <FormModal open onOpenChange={() => setData(null)} title="Capture AI Response" onSubmit={save} wide>
+      <div className="grid grid-cols-2 gap-4">
+        <Field label="Model"><ListSelect options={MODELS} value={data.model} onChange={(v) => setData({ ...data, model: v })} /></Field>
+        <Field label="Turn"><ListSelect options={(prompts || [{ turn: 1 }]).map((p) => String(p.turn))} value={String(data.turn)} onChange={(v) => setData({ ...data, turn: Number(v) })} /></Field>
+      </div>
+      <Field label="Response (raw — never modified)"><Textarea rows={6} value={data.response} onChange={(e) => setData({ ...data, response: e.target.value })} data-testid="resp-text" /></Field>
+      <Field label="Citations / Sources"><Input value={data.citations} onChange={(e) => setData({ ...data, citations: e.target.value })} /></Field>
+    </FormModal>
+  );
+}
+
+function EvalModal({ data, setData, config, onDone }) {
+  const set = (k, v) => setData({ ...data, scores: { ...data.scores, [k]: v } });
+  const save = async () => {
+    const vals = Object.values(data.scores).filter((v) => v != null);
+    const overall = vals.length ? Math.round((vals.reduce((a, b) => a + Number(b), 0) / vals.length) * 10) / 10 : null;
+    const body = { ...data, overall_score: overall, system_recommended: data.final_result };
+    if (data.id) await api.put(`/evaluations/${data.id}`, body); else await api.post("/evaluations", body);
+    toast.success("Evaluation saved"); setData(null); onDone();
+  };
+  return (
+    <FormModal open onOpenChange={() => setData(null)} title={`Evaluate — ${data.model}`} onSubmit={save} wide>
+      <div className="grid grid-cols-3 gap-3">
+        {DIMS.map(([k, label]) => (
+          <Field key={k} label={label}>
+            <Input type="number" min="0" max="10" value={data.scores[k] ?? ""} onChange={(e) => set(k, e.target.value === "" ? null : Number(e.target.value))} data-testid={`score-${k}`} />
+          </Field>
+        ))}
+      </div>
+      <Field label="Final Result (reviewer decision)"><ListSelect options={config?.pass_results} value={data.final_result} onChange={(v) => setData({ ...data, final_result: v })} testid="eval-result" /></Field>
+      <Field label="Notes"><Textarea rows={2} value={data.notes || ""} onChange={(e) => setData({ ...data, notes: e.target.value })} /></Field>
+    </FormModal>
+  );
+}
+
+function FindingModal({ open, setOpen, tc, project, config, onDone }) {
+  const [f, setF] = useState({ title: "", finding_type: "Bassett error", criticality: tc.criticality || 3, developer_status: "New", description: "", testcase_id: tc.id, project_id: tc.project_id, category: tc.category, retest_required: true, retest_status: "Pending", status_history: [] });
+  const set = (k, v) => setF({ ...f, [k]: v });
+  const save = async () => { if (!f.title) return toast.error("Title required"); await api.post("/findings", f); toast.success("Finding created"); setOpen(false); onDone(); };
+  return (
+    <FormModal open={open} onOpenChange={setOpen} title="Create Finding (context preserved)" onSubmit={save} wide>
+      <Field label="Title"><Input value={f.title} onChange={(e) => set("title", e.target.value)} data-testid="finding-title" /></Field>
+      <div className="grid grid-cols-3 gap-3">
+        <Field label="Finding Type"><ListSelect options={config?.finding_types} value={f.finding_type} onChange={(v) => set("finding_type", v)} /></Field>
+        <Field label="Criticality"><ListSelect options={["1", "2", "3", "4", "5"]} value={String(f.criticality)} onChange={(v) => set("criticality", Number(v))} /></Field>
+        <Field label="Failure Mode"><ListSelect options={config?.failure_modes} value={(f.failure_modes || [])[0]} onChange={(v) => set("failure_modes", [v])} /></Field>
+      </div>
+      <Field label="Description"><Textarea rows={3} value={f.description} onChange={(e) => set("description", e.target.value)} /></Field>
+      <Field label="Expected vs Actual Bassett Behavior"><Textarea rows={2} value={f.actual_behavior || ""} onChange={(e) => set("actual_behavior", e.target.value)} placeholder="What Bassett actually did" /></Field>
+    </FormModal>
+  );
+}
+
+function GoldModal({ open, setOpen, existing, tcId, onDone }) {
+  const [g, setG] = useState(existing || { answer: "", explanation: "", prepared_by: "", reviewed_by: "", review_status: "Draft", testcase_id: tcId });
+  const set = (k, v) => setG({ ...g, [k]: v });
+  const save = async () => { if (g.id) await api.put(`/goldstandards/${g.id}`, g); else await api.post("/goldstandards", g); toast.success("Gold Standard saved"); setOpen(false); onDone(); };
+  return (
+    <FormModal open={open} onOpenChange={setOpen} title="Gold Standard" onSubmit={save} wide>
+      <Field label="Gold Standard Answer"><Textarea rows={3} value={g.answer} onChange={(e) => set("answer", e.target.value)} data-testid="gold-answer" /></Field>
+      <Field label="Explanation"><Textarea rows={3} value={g.explanation} onChange={(e) => set("explanation", e.target.value)} /></Field>
+      <div className="grid grid-cols-3 gap-3">
+        <Field label="Prepared By"><Input value={g.prepared_by} onChange={(e) => set("prepared_by", e.target.value)} /></Field>
+        <Field label="Reviewed By"><Input value={g.reviewed_by} onChange={(e) => set("reviewed_by", e.target.value)} /></Field>
+        <Field label="Review Status"><ListSelect options={["Draft", "In Review", "Approved", "Insufficient Evidence"]} value={g.review_status} onChange={(v) => set("review_status", v)} /></Field>
+      </div>
+    </FormModal>
+  );
+}

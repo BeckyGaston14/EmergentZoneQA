@@ -1,0 +1,500 @@
+from dotenv import load_dotenv
+from pathlib import Path
+ROOT_DIR = Path(__file__).parent
+load_dotenv(ROOT_DIR / '.env')
+
+import os, uuid, logging
+from datetime import datetime, timezone, timedelta
+from typing import List, Optional, Any, Dict
+
+import jwt, bcrypt
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, Response
+from starlette.middleware.cors import CORSMiddleware
+from motor.motor_asyncio import AsyncIOMotorClient
+from pydantic import BaseModel, Field, EmailStr
+
+mongo_url = os.environ['MONGO_URL']
+client = AsyncIOMotorClient(mongo_url)
+db = client[os.environ['DB_NAME']]
+
+JWT_SECRET = os.environ['JWT_SECRET']
+JWT_ALG = "HS256"
+
+app = FastAPI(title="ZoneQA Bassett Testing")
+api = APIRouter(prefix="/api")
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("zoneqa")
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat()
+
+def new_id():
+    return str(uuid.uuid4())
+
+def hash_password(pw: str) -> str:
+    return bcrypt.hashpw(pw.encode(), bcrypt.gensalt()).decode()
+
+def verify_password(pw: str, hashed: str) -> bool:
+    try:
+        return bcrypt.checkpw(pw.encode(), hashed.encode())
+    except Exception:
+        return False
+
+def create_token(user):
+    payload = {"sub": user["id"], "email": user["email"], "role": user["role"],
+               "exp": datetime.now(timezone.utc) + timedelta(days=7), "type": "access"}
+    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALG)
+
+async def get_current_user(request: Request):
+    token = request.cookies.get("access_token")
+    if not token:
+        h = request.headers.get("Authorization", "")
+        if h.startswith("Bearer "):
+            token = h[7:]
+    if not token:
+        raise HTTPException(401, "Not authenticated")
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALG])
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(401, "Token expired")
+    except jwt.InvalidTokenError:
+        raise HTTPException(401, "Invalid token")
+    user = await db.users.find_one({"id": payload["sub"]}, {"_id": 0, "password_hash": 0})
+    if not user:
+        raise HTTPException(401, "User not found")
+    return user
+
+def require_roles(*roles):
+    async def checker(user=Depends(get_current_user)):
+        if roles and user["role"] not in roles:
+            raise HTTPException(403, "Insufficient permissions")
+        return user
+    return checker
+
+# Writers = everyone except read-only viewers
+async def require_writer(user=Depends(get_current_user)):
+    if user["role"] == "viewer":
+        raise HTTPException(403, "Viewers have read-only access")
+    return user
+
+# ---------- Auth models ----------
+class RegisterIn(BaseModel):
+    email: EmailStr
+    password: str
+    name: str
+    role: str = "tester"
+
+class LoginIn(BaseModel):
+    email: EmailStr
+    password: str
+
+# ---------- Auth endpoints ----------
+@api.post("/auth/register")
+async def register(body: RegisterIn, response: Response, admin=Depends(require_roles("admin"))):
+    email = body.email.lower()
+    if await db.users.find_one({"email": email}):
+        raise HTTPException(400, "Email already registered")
+    user = {"id": new_id(), "email": email, "name": body.name, "role": body.role,
+            "password_hash": hash_password(body.password), "created_at": now_iso(), "active": True}
+    await db.users.insert_one(user)
+    return {"user": {k: user[k] for k in ("id", "email", "name", "role")}}
+
+@api.post("/auth/login")
+async def login(body: LoginIn, response: Response):
+    email = body.email.lower()
+    user = await db.users.find_one({"email": email})
+    if not user or not verify_password(body.password, user["password_hash"]):
+        raise HTTPException(401, "Invalid email or password")
+    token = create_token(user)
+    response.set_cookie("access_token", token, httponly=True, secure=True, samesite="none", max_age=604800, path="/")
+    return {"token": token, "user": {k: user[k] for k in ("id", "email", "name", "role")}}
+
+@api.post("/auth/logout")
+async def logout(response: Response):
+    response.delete_cookie("access_token", path="/")
+    return {"ok": True}
+
+@api.get("/auth/me")
+async def me(user=Depends(get_current_user)):
+    return user
+
+@api.get("/users")
+async def list_users(user=Depends(get_current_user)):
+    return await db.users.find({}, {"_id": 0, "password_hash": 0}).to_list(1000)
+
+# ---------- Generic collection CRUD factory ----------
+COLLECTIONS = {
+    "projects": "projects",
+    "municipalities": "municipalities",
+    "properties": "properties",
+    "testcases": "testcases",
+    "responses": "responses",
+    "goldstandards": "goldstandards",
+    "evidence": "evidence",
+    "evaluations": "evaluations",
+    "findings": "findings",
+    "retests": "retests",
+    "regression_suites": "regression_suites",
+    "regression_runs": "regression_runs",
+    "demos": "demos",
+    "models": "models",
+    "versions": "versions",
+    "comments": "comments",
+    "activities": "activities",
+    "config": "config",
+}
+
+async def log_activity(entity_type, entity_id, action, user, detail=""):
+    await db.activities.insert_one({
+        "id": new_id(), "entity_type": entity_type, "entity_id": entity_id,
+        "action": action, "user": user.get("name", "system") if isinstance(user, dict) else str(user),
+        "detail": detail, "created_at": now_iso(), "_log": True,
+    })
+
+def clean(doc):
+    doc = dict(doc)
+    doc.pop("_id", None)
+    return doc
+
+async def crud_list(coll, filt=None):
+    filt = filt or {}
+    docs = await db[coll].find(filt, {"_id": 0}).to_list(5000)
+    return docs
+
+async def crud_get(coll, id):
+    doc = await db[coll].find_one({"id": id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(404, f"{coll} not found")
+    return doc
+
+async def crud_create(coll, body, user):
+    doc = dict(body)
+    doc["id"] = doc.get("id") or new_id()
+    doc["created_at"] = now_iso()
+    doc["created_by"] = user["name"]
+    doc["updated_at"] = now_iso()
+    await db[coll].insert_one(doc)
+    await log_activity(coll, doc["id"], "created", user, doc.get("name") or doc.get("title") or "")
+    return clean(doc)
+
+async def crud_update(coll, id, body, user):
+    body = {k: v for k, v in body.items() if k not in ("id", "created_at", "created_by", "_id")}
+    body["updated_at"] = now_iso()
+    res = await db[coll].find_one_and_update({"id": id}, {"$set": body}, return_document=True)
+    if not res:
+        raise HTTPException(404, "Not found")
+    await log_activity(coll, id, "updated", user)
+    return clean(res)
+
+async def crud_delete(coll, id, user):
+    await db[coll].delete_one({"id": id})
+    await log_activity(coll, id, "deleted", user)
+    return {"ok": True}
+
+def register_crud(name, coll):
+    @api.get(f"/{name}")
+    async def _list(user=Depends(get_current_user)):
+        return await crud_list(coll)
+
+    @api.get(f"/{name}/{{id}}")
+    async def _get(id: str, user=Depends(get_current_user)):
+        return await crud_get(coll, id)
+
+    @api.post(f"/{name}")
+    async def _create(body: Dict[str, Any], user=Depends(require_writer)):
+        return await crud_create(coll, body, user)
+
+    @api.put(f"/{name}/{{id}}")
+    async def _update(id: str, body: Dict[str, Any], user=Depends(require_writer)):
+        return await crud_update(coll, id, body, user)
+
+    @api.delete(f"/{name}/{{id}}")
+    async def _delete(id: str, user=Depends(require_writer)):
+        return await crud_delete(coll, id, user)
+
+for _n, _c in COLLECTIONS.items():
+    if _n in ("config", "activities"):
+        continue
+    register_crud(_n, _c)
+
+# ---------- Relational fetch helpers ----------
+@api.get("/testcases/{id}/full")
+async def testcase_full(id: str, user=Depends(get_current_user)):
+    tc = await crud_get("testcases", id)
+    responses = await crud_list("responses", {"testcase_id": id})
+    gold = await db.goldstandards.find_one({"testcase_id": id}, {"_id": 0})
+    evals = await crud_list("evaluations", {"testcase_id": id})
+    findings = await crud_list("findings", {"testcase_id": id})
+    retests = await crud_list("retests", {"testcase_id": id})
+    activities = await db.activities.find({"entity_id": id}, {"_id": 0}).sort("created_at", -1).to_list(200)
+    evidence_ids = tc.get("evidence_ids", [])
+    evidence = await db.evidence.find({"id": {"$in": evidence_ids}}, {"_id": 0}).to_list(200) if evidence_ids else []
+    project = await db.projects.find_one({"id": tc.get("project_id")}, {"_id": 0})
+    muni = await db.municipalities.find_one({"id": tc.get("municipality_id")}, {"_id": 0})
+    prop = await db.properties.find_one({"id": tc.get("property_id")}, {"_id": 0})
+    return {"testcase": tc, "responses": responses, "gold_standard": gold, "evaluations": evals,
+            "findings": findings, "retests": retests, "activities": activities, "evidence": evidence,
+            "project": project, "municipality": muni, "property": prop}
+
+@api.get("/list/testcases-enriched")
+async def testcases_enriched(user=Depends(get_current_user)):
+    tcs = await crud_list("testcases")
+    projects = {p["id"]: p for p in await crud_list("projects")}
+    munis = {m["id"]: m for m in await crud_list("municipalities")}
+    evals = await crud_list("evaluations")
+    eval_by_tc = {}
+    for e in evals:
+        eval_by_tc.setdefault(e["testcase_id"], []).append(e)
+    for tc in tcs:
+        tc["project_name"] = projects.get(tc.get("project_id"), {}).get("name")
+        m = munis.get(tc.get("municipality_id"))
+        tc["municipality_name"] = f"{m['name']}, {m['state']}" if m else None
+        bassett_evals = [e for e in eval_by_tc.get(tc["id"], []) if e.get("model") == "Bassett"]
+        tc["bassett_result"] = bassett_evals[-1].get("final_result") if bassett_evals else None
+    return tcs
+
+# ---------- Comments & Activity ----------
+@api.get("/comments/{entity_id}")
+async def get_comments(entity_id: str, user=Depends(get_current_user)):
+    return await db.comments.find({"entity_id": entity_id}, {"_id": 0}).sort("created_at", 1).to_list(500)
+
+@api.post("/comments")
+async def add_comment(body: Dict[str, Any], user=Depends(get_current_user)):
+    doc = {"id": new_id(), "entity_id": body["entity_id"], "entity_type": body.get("entity_type", ""),
+           "text": body["text"], "author": user["name"], "created_at": now_iso()}
+    await db.comments.insert_one(doc)
+    return clean(doc)
+
+@api.get("/activities")
+async def all_activities(user=Depends(get_current_user)):
+    return await db.activities.find({}, {"_id": 0}).sort("created_at", -1).to_list(300)
+
+# ---------- Finding status history ----------
+@api.post("/findings/{id}/status")
+async def update_finding_status(id: str, body: Dict[str, Any], user=Depends(require_writer)):
+    f = await crud_get("findings", id)
+    history = f.get("status_history", [])
+    history.append({"from": f.get("developer_status"), "to": body["status"],
+                    "by": user["name"], "at": now_iso(), "note": body.get("note", "")})
+    await db.findings.update_one({"id": id}, {"$set": {
+        "developer_status": body["status"], "status_history": history, "updated_at": now_iso(),
+        **({"resolution": body["resolution"]} if body.get("resolution") else {}),
+        **({"root_cause": body["root_cause"]} if body.get("root_cause") else {}),
+    }})
+    await log_activity("findings", id, f"status → {body['status']}", user)
+    return await crud_get("findings", id)
+
+# ---------- Config (admin lookups) ----------
+@api.get("/config")
+async def get_config(user=Depends(get_current_user)):
+    doc = await db.config.find_one({"id": "global"}, {"_id": 0})
+    return doc or {}
+
+@api.put("/config")
+async def update_config(body: Dict[str, Any], user=Depends(get_current_user)):
+    if user["role"] not in ("admin", "qa_manager"):
+        raise HTTPException(403, "Admin only")
+    body["id"] = "global"
+    await db.config.update_one({"id": "global"}, {"$set": body}, upsert=True)
+    return await get_config(user)
+
+# ---------- Dashboard / Analytics ----------
+@api.get("/dashboard/stats")
+async def dashboard_stats(user=Depends(get_current_user)):
+    projects = await crud_list("projects")
+    tcs = await crud_list("testcases")
+    findings = await crud_list("findings")
+    evals = await crud_list("evaluations")
+    demos = await crud_list("demos")
+    regruns = await crud_list("regression_runs")
+
+    def cnt(items, key, val):
+        return len([i for i in items if i.get(key) == val])
+
+    bassett_evals = [e for e in evals if e.get("model") == "Bassett"]
+    passed = len([e for e in bassett_evals if e.get("final_result") in ("Pass", "Pass with Minor Issues")])
+    failed = len([e for e in bassett_evals if e.get("final_result") in ("Fail", "Critical Fail")])
+    scored = [e for e in bassett_evals if e.get("overall_score") is not None]
+    accuracy = round(sum(e["overall_score"] for e in scored) / len(scored), 1) if scored else 0
+
+    open_findings = [f for f in findings if f.get("developer_status") not in ("Fixed", "Closed", "Won't Fix", "Duplicate")]
+    return {
+        "active_projects": cnt(projects, "status", "Active"),
+        "tests_ready_review": cnt(tcs, "status", "Ready for Evaluation"),
+        "tests_in_progress": cnt(tcs, "status", "Testing"),
+        "tests_awaiting_evidence": cnt(tcs, "status", "Awaiting Evidence"),
+        "bassett_passed": passed,
+        "bassett_failed": failed,
+        "critical_findings": len([f for f in findings if f.get("criticality", 0) >= 4]),
+        "open_findings": len(open_findings),
+        "awaiting_fix": cnt(findings, "developer_status", "In Development"),
+        "ready_for_retest": cnt(findings, "developer_status", "Ready for Retest"),
+        "regression_failures": sum(r.get("failed", 0) for r in regruns),
+        "demo_approved": cnt(demos, "status", "Approved"),
+        "bassett_accuracy": accuracy,
+        "total_tests": len(tcs),
+        "total_findings": len(findings),
+    }
+
+@api.get("/analytics/performance")
+async def analytics_performance(user=Depends(get_current_user)):
+    evals = await crud_list("evaluations")
+    tcs = {t["id"]: t for t in await crud_list("testcases")}
+    munis = {m["id"]: m for m in await crud_list("municipalities")}
+    dims = ["accuracy", "citation_accuracy", "interpretation", "calculation", "context", "completeness", "usefulness"]
+
+    by_model = {}
+    for e in evals:
+        m = e.get("model", "?")
+        by_model.setdefault(m, {"scores": [], "pass": 0, "fail": 0})
+        if e.get("overall_score") is not None:
+            by_model[m]["scores"].append(e["overall_score"])
+        if e.get("final_result") in ("Pass", "Pass with Minor Issues"):
+            by_model[m]["pass"] += 1
+        elif e.get("final_result") in ("Fail", "Critical Fail"):
+            by_model[m]["fail"] += 1
+    model_summary = [{"model": k, "avg_score": round(sum(v["scores"]) / len(v["scores"]), 1) if v["scores"] else 0,
+                      "passed": v["pass"], "failed": v["fail"]} for k, v in by_model.items()]
+
+    # by category (Bassett only)
+    cat = {}
+    for e in [x for x in evals if x.get("model") == "Bassett" and x.get("overall_score") is not None]:
+        c = tcs.get(e["testcase_id"], {}).get("category", "Uncategorized")
+        cat.setdefault(c, [])
+        cat[c].append(e["overall_score"])
+    by_category = [{"category": k, "avg_score": round(sum(v) / len(v), 1), "count": len(v)} for k, v in cat.items()]
+
+    # dimension averages Bassett
+    dim_avg = {}
+    b = [e for e in evals if e.get("model") == "Bassett"]
+    for d in dims:
+        vals = [e["scores"][d] for e in b if e.get("scores", {}).get(d) is not None]
+        dim_avg[d] = round(sum(vals) / len(vals), 1) if vals else 0
+
+    # competitive: wins/losses/shared failures
+    wins = losses = shared_fail = 0
+    by_tc = {}
+    for e in evals:
+        by_tc.setdefault(e["testcase_id"], {})[e.get("model")] = e
+    for tid, models in by_tc.items():
+        bs = models.get("Bassett", {}).get("overall_score")
+        others = [models[m].get("overall_score") for m in models if m != "Bassett" and models[m].get("overall_score") is not None]
+        if bs is None or not others:
+            continue
+        best_other = max(others)
+        if bs > best_other + 0.5:
+            wins += 1
+        elif bs < best_other - 0.5:
+            losses += 1
+        if bs < 5 and all(o < 5 for o in others):
+            shared_fail += 1
+
+    return {"model_summary": model_summary, "by_category": by_category, "dimension_averages": dim_avg,
+            "wins": wins, "losses": losses, "shared_failures": shared_fail}
+
+@api.get("/comparison/{testcase_id}")
+async def comparison(testcase_id: str, user=Depends(get_current_user)):
+    return await testcase_full(testcase_id, user)
+
+# ---------- Seed ----------
+@api.post("/seed")
+async def seed(user=Depends(get_current_user)):
+    if user["role"] != "admin":
+        raise HTTPException(403, "Admin only")
+    await run_seed()
+    return {"ok": True}
+
+app.include_router(api)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_credentials=True,
+    allow_origins=os.environ.get('CORS_ORIGINS', '*').split(','),
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# ---------- Startup ----------
+DEFAULT_CONFIG = {
+    "id": "global",
+    "criticality": {"1": "Minor", "2": "Low", "3": "Moderate", "4": "High", "5": "Critical"},
+    "difficulty": {"1": "Basic", "2": "Standard", "3": "Advanced", "4": "Complex", "5": "Expert"},
+    "test_statuses": ["Draft", "Ready to Test", "Testing", "Awaiting Evidence", "Ready for Evaluation",
+                      "Evaluated", "Retest Required", "Retested", "Closed"],
+    "finding_statuses": ["New", "Confirmed", "Needs Investigation", "Planned", "In Development",
+                         "Ready for Retest", "Fixed", "Won't Fix", "Duplicate", "Closed"],
+    "categories": ["Property & Regulatory Identification", "Zoning Code Requirements",
+                   "Special Districts / Entitlements", "Municipal Research", "Compliance",
+                   "Risk Assessment", "Agency / Due Diligence", "Conversational Performance",
+                   "Source / Citation Performance", "Calculation Performance", "Workflow / UX"],
+    "test_types": ["Single Prompt", "Multi-Turn Conversation", "Property Scenario", "Municipality Research",
+                   "Ordinance Interpretation", "Calculation", "Missing Information", "Ambiguous Question",
+                   "Adversarial / Edge Case", "Regression", "Competitive Benchmark", "Demo Candidate",
+                   "Source Verification", "Workflow Test"],
+    "failure_modes": ["Incorrect Fact", "Incorrect Zoning District", "Wrong Jurisdiction", "Wrong Ordinance",
+                      "Outdated Regulation", "Incorrect Interpretation", "Missing Regulation", "Missed Overlay",
+                      "Missed PD/PUD", "Incorrect Calculation", "Unsupported Assumption", "Hallucination",
+                      "Hallucinated Citation", "Incorrect Citation", "Weak Source", "Missing Citation",
+                      "Failed to Recognize Missing Information", "Failed to Ask Clarifying Question",
+                      "Asked Unnecessary Clarifying Question", "Context Lost", "Contradicted Earlier Answer",
+                      "Incomplete Answer", "Overly Confident Answer", "Poor Next-Step Guidance",
+                      "Excessive Response", "Insufficient Response", "Workflow / UX Issue", "Other"],
+    "root_causes": ["Data Coverage", "Source Retrieval", "Source Ranking", "Ordinance Parsing", "Search",
+                    "RAG / Retrieval", "Reasoning", "Calculation", "Prompting", "Context Window / Memory",
+                    "Citation Generation", "Tool Selection", "User Experience", "Backend", "Frontend", "Unknown"],
+    "finding_types": ["Bassett error", "citation problem", "outdated ordinance", "incorrect interpretation",
+                      "incorrect calculation", "missing context", "hallucination", "incomplete response",
+                      "failure to ask follow-up", "unnecessary follow-up", "poor guidance", "UX issue",
+                      "competitor advantage", "Bassett advantage", "enhancement opportunity", "regression", "other"],
+    "eval_dimensions": [
+        {"key": "accuracy", "label": "Accuracy", "weight": 3},
+        {"key": "current_code", "label": "Current Code Identification", "weight": 2},
+        {"key": "interpretation", "label": "Legal / Regulatory Interpretation", "weight": 3},
+        {"key": "calculation", "label": "Calculation Accuracy", "weight": 2},
+        {"key": "context", "label": "Context Understanding", "weight": 2},
+        {"key": "missing_info", "label": "Missing Information Recognition", "weight": 2},
+        {"key": "followup", "label": "Follow-Up Handling", "weight": 1},
+        {"key": "citation_accuracy", "label": "Citation Accuracy", "weight": 2},
+        {"key": "source_quality", "label": "Source Quality", "weight": 1},
+        {"key": "guidance", "label": "Guidance Quality", "weight": 1},
+        {"key": "completeness", "label": "Completeness", "weight": 2},
+        {"key": "usefulness", "label": "Usefulness", "weight": 3},
+    ],
+    "pass_results": ["Pass", "Pass with Minor Issues", "Needs Improvement", "Fail", "Critical Fail",
+                     "Not Enough Evidence", "Not Evaluated"],
+    "roles": ["admin", "qa_manager", "tester", "developer", "viewer"],
+    "environments": ["Production", "Staging", "Development", "Experimental"],
+    "demo_statuses": ["Not Reviewed", "Potential Demo", "Needs Cleanup", "Approved", "Retired"],
+}
+
+@app.on_event("startup")
+async def startup():
+    await db.users.create_index("email", unique=True)
+    await db.users.create_index("id", unique=True)
+    # seed admin + test users
+    admin_email = os.environ.get("ADMIN_EMAIL", "admin@zoneomics.com")
+    admin_pw = os.environ.get("ADMIN_PASSWORD", "Bassett2026!")
+    if not await db.users.find_one({"email": admin_email}):
+        await db.users.insert_one({"id": new_id(), "email": admin_email, "name": "Zoneomics Admin",
+                                   "role": "admin", "password_hash": hash_password(admin_pw),
+                                   "created_at": now_iso(), "active": True})
+    for email, name, role in [("qa@zoneomics.com", "QA Manager", "qa_manager"),
+                              ("tester@zoneomics.com", "Test Engineer", "tester"),
+                              ("dev@zoneomics.com", "Product Dev", "developer"),
+                              ("viewer@zoneomics.com", "Viewer", "viewer")]:
+        if not await db.users.find_one({"email": email}):
+            await db.users.insert_one({"id": new_id(), "email": email, "name": name, "role": role,
+                                       "password_hash": hash_password("Password1!"), "created_at": now_iso(), "active": True})
+    if not await db.config.find_one({"id": "global"}):
+        await db.config.insert_one(dict(DEFAULT_CONFIG))
+    if await db.testcases.count_documents({}) == 0:
+        await run_seed()
+
+@app.on_event("shutdown")
+async def shutdown():
+    client.close()
+
+from seed_data import run_seed_impl
+async def run_seed():
+    await run_seed_impl(db, new_id, now_iso)
