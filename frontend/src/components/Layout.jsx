@@ -2,7 +2,7 @@ import { NavLink, useNavigate } from "react-router-dom";
 import { useAuth } from "../lib/auth";
 import {
   LayoutDashboard, FolderKanban, FlaskConical, Building2, MapPin, Columns3,
-  Flag, RefreshCw, FileText, Star, BarChart3, Settings, LogOut, ShieldCheck, Search, Trophy,
+  Flag, RefreshCw, FileText, Star, BarChart3, Settings, LogOut, ShieldCheck, Search, Trophy, Rocket,
 } from "lucide-react";
 import { Input } from "./ui/input";
 import { useState } from "react";
@@ -17,6 +17,7 @@ const NAV = [
   { to: "/comparison", label: "AI Comparison", icon: Columns3 },
   { to: "/findings", label: "Findings", icon: Flag },
   { to: "/regression", label: "Regression Testing", icon: RefreshCw },
+  { to: "/release", label: "Release Readiness", icon: Rocket },
   { to: "/evidence", label: "Ordinance Evidence", icon: FileText },
   { to: "/demos", label: "Demo Library", icon: Star },
   { to: "/reports", label: "Reports", icon: BarChart3 },

@@ -7,8 +7,9 @@ import os, uuid, logging
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional, Any, Dict
 
-import jwt, bcrypt
+import jwt, bcrypt, httpx, asyncio
 from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, Response
+from emergentintegrations.llm.chat import LlmChat, UserMessage
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, Field, EmailStr
@@ -110,6 +111,32 @@ async def login(body: LoginIn, response: Response):
     response.set_cookie("access_token", token, httponly=True, secure=True, samesite="none", max_age=604800, path="/")
     return {"token": token, "user": {k: user[k] for k in ("id", "email", "name", "role")}}
 
+# Emergent-managed Google Auth: exchange session_id for our own app JWT.
+# REMINDER: DO NOT HARDCODE THE URL, OR ADD ANY FALLBACKS OR REDIRECT URLS, THIS BREAKS THE AUTH
+@api.post("/auth/google/session")
+async def google_session(body: Dict[str, Any], response: Response):
+    session_id = body.get("session_id")
+    if not session_id:
+        raise HTTPException(400, "session_id required")
+    async with httpx.AsyncClient(timeout=15) as hc:
+        r = await hc.get("https://demobackend.emergentagent.com/auth/v1/env/oauth/session-data",
+                         headers={"X-Session-ID": session_id})
+    if r.status_code != 200:
+        raise HTTPException(401, "Invalid or expired Google session")
+    data = r.json()
+    email = data["email"].lower()
+    user = await db.users.find_one({"email": email})
+    if not user:
+        user = {"id": new_id(), "email": email, "name": data.get("name") or email, "role": "viewer",
+                "password_hash": "", "auth_provider": "google", "picture": data.get("picture", ""),
+                "created_at": now_iso(), "active": True}
+        await db.users.insert_one(dict(user))
+    else:
+        await db.users.update_one({"email": email}, {"$set": {"picture": data.get("picture", "")}})
+    token = create_token(user)
+    response.set_cookie("access_token", token, httponly=True, secure=True, samesite="none", max_age=604800, path="/")
+    return {"token": token, "user": {k: user[k] for k in ("id", "email", "name", "role")}}
+
 @api.post("/auth/logout")
 async def logout(response: Response):
     response.delete_cookie("access_token", path="/")
@@ -122,6 +149,18 @@ async def me(user=Depends(get_current_user)):
 @api.get("/users")
 async def list_users(user=Depends(get_current_user)):
     return await db.users.find({}, {"_id": 0, "password_hash": 0}).to_list(1000)
+
+@api.put("/users/{id}/role")
+async def update_user_role(id: str, body: Dict[str, Any], admin=Depends(require_roles("admin"))):
+    role = body.get("role")
+    if role not in ("admin", "qa_manager", "tester", "developer", "viewer"):
+        raise HTTPException(400, "Invalid role")
+    res = await db.users.find_one_and_update({"id": id}, {"$set": {"role": role}},
+                                             projection={"_id": 0, "password_hash": 0}, return_document=True)
+    if not res:
+        raise HTTPException(404, "User not found")
+    await log_activity("users", id, f"role → {role}", admin)
+    return res
 
 # ---------- Generic collection CRUD factory ----------
 COLLECTIONS = {
@@ -141,6 +180,7 @@ COLLECTIONS = {
     "models": "models",
     "versions": "versions",
     "comments": "comments",
+    "annotations": "annotations",
     "activities": "activities",
     "config": "config",
 }
@@ -223,6 +263,7 @@ for _n, _c in COLLECTIONS.items():
 async def testcase_full(id: str, user=Depends(get_current_user)):
     tc = await crud_get("testcases", id)
     responses = await crud_list("responses", {"testcase_id": id})
+    annotations = await crud_list("annotations", {"testcase_id": id})
     gold = await db.goldstandards.find_one({"testcase_id": id}, {"_id": 0})
     evals = await crud_list("evaluations", {"testcase_id": id})
     findings = await crud_list("findings", {"testcase_id": id})
@@ -235,7 +276,7 @@ async def testcase_full(id: str, user=Depends(get_current_user)):
     prop = await db.properties.find_one({"id": tc.get("property_id")}, {"_id": 0})
     return {"testcase": tc, "responses": responses, "gold_standard": gold, "evaluations": evals,
             "findings": findings, "retests": retests, "activities": activities, "evidence": evidence,
-            "project": project, "municipality": muni, "property": prop}
+            "project": project, "municipality": muni, "property": prop, "annotations": annotations}
 
 @api.get("/list/testcases-enriched")
 async def testcases_enriched(user=Depends(get_current_user)):
@@ -289,13 +330,28 @@ async def update_finding_status(id: str, body: Dict[str, Any], user=Depends(requ
 @api.get("/config")
 async def get_config(user=Depends(get_current_user)):
     doc = await db.config.find_one({"id": "global"}, {"_id": 0})
-    return doc or {}
+    doc = doc or {}
+    integ = doc.get("integrations") or {}
+    if integ:
+        doc["integrations"] = {**integ, "bassett_api_key": "", "bassett_api_key_set": bool(integ.get("bassett_api_key"))}
+    return doc
 
 @api.put("/config")
 async def update_config(body: Dict[str, Any], user=Depends(get_current_user)):
     if user["role"] not in ("admin", "qa_manager"):
         raise HTTPException(403, "Admin only")
     body["id"] = "global"
+    if "integrations" in body:
+        existing = await db.config.find_one({"id": "global"}, {"_id": 0}) or {}
+        incoming = body["integrations"] or {}
+        merged = {**(existing.get("integrations") or {}), **incoming}
+        merged.pop("bassett_api_key_set", None)
+        # Empty string preserves the stored key; explicit null clears it.
+        if "bassett_api_key" in incoming and incoming["bassett_api_key"] is None:
+            merged["bassett_api_key"] = ""
+        elif not incoming.get("bassett_api_key"):
+            merged["bassett_api_key"] = (existing.get("integrations") or {}).get("bassett_api_key", "")
+        body["integrations"] = merged
     await db.config.update_one({"id": "global"}, {"$set": body}, upsert=True)
     return await get_config(user)
 
@@ -397,6 +453,225 @@ async def analytics_performance(user=Depends(get_current_user)):
 async def comparison(testcase_id: str, user=Depends(get_current_user)):
     return await testcase_full(testcase_id, user)
 
+# ---------- Bulk CSV import ----------
+PASS_SET = ("Pass", "Pass with Minor Issues")
+FAIL_SET = ("Fail", "Critical Fail")
+CLOSED_FINDING = ("Fixed", "Closed", "Won't Fix", "Duplicate")
+
+@api.post("/import/testcases")
+async def import_testcases(body: Dict[str, Any], user=Depends(require_writer)):
+    rows = body.get("rows", [])
+    if not rows:
+        raise HTTPException(400, "No rows to import")
+    project_id = body.get("project_id")
+    existing = await db.testcases.find({}, {"_id": 0, "name": 1, "municipality_id": 1}).to_list(10000)
+    munis = await crud_list("municipalities")
+    muni_by_name = {m["name"].strip().lower(): m for m in munis}
+    existing_keys = {((t.get("name") or "").strip().lower(), t.get("municipality_id") or "") for t in existing}
+    existing_names = {(t.get("name") or "").strip().lower() for t in existing}
+
+    created, skipped = [], []
+    for i, row in enumerate(rows):
+        name = (row.get("name") or "").strip()
+        if not name:
+            skipped.append({"row": i + 1, "name": "", "reason": "Missing test name"})
+            continue
+        muni_id = ""
+        mn = (row.get("municipality") or "").strip()
+        if mn:
+            key = mn.lower()
+            if key not in muni_by_name:
+                m = {"id": new_id(), "name": mn, "state": (row.get("state") or "").strip(),
+                     "created_at": now_iso(), "created_by": user["name"], "source": "csv_import"}
+                await db.municipalities.insert_one(dict(m))
+                muni_by_name[key] = m
+            muni_id = muni_by_name[key]["id"]
+        dup_key = (name.lower(), muni_id)
+        if dup_key in existing_keys or (not muni_id and name.lower() in existing_names):
+            skipped.append({"row": i + 1, "name": name, "reason": "Duplicate (name + municipality already exists)"})
+            continue
+        def num(v, default):
+            try:
+                return max(1, min(5, int(float(v))))
+            except (TypeError, ValueError):
+                return default
+        doc = {
+            "id": new_id(), "name": name, "project_id": project_id or (row.get("project_id") or ""),
+            "municipality_id": muni_id, "category": (row.get("category") or "").strip(),
+            "subcategory": (row.get("subcategory") or "").strip(),
+            "test_type": (row.get("test_type") or "Single Prompt").strip() or "Single Prompt",
+            "criticality": num(row.get("criticality"), 3), "difficulty": num(row.get("difficulty"), 2),
+            "scenario": (row.get("scenario") or "").strip(), "purpose": (row.get("purpose") or "").strip(),
+            "status": (row.get("status") or "Draft").strip() or "Draft",
+            "prompts": [{"turn": 1, "text": (row.get("prompt") or "").strip()}] if (row.get("prompt") or "").strip() else [],
+            "expected_behaviors": [{"text": (row.get("expected_behavior") or "").strip(), "status": "Not Met"}] if (row.get("expected_behavior") or "").strip() else [],
+            "source": "csv_import", "created_at": now_iso(), "created_by": user["name"], "updated_at": now_iso(),
+        }
+        await db.testcases.insert_one(dict(doc))
+        existing_keys.add(dup_key)
+        existing_names.add(name.lower())
+        created.append(name)
+    await log_activity("testcases", "bulk", "csv_import", user, f"{len(created)} created, {len(skipped)} skipped")
+    return {"created": len(created), "skipped": skipped, "total": len(rows), "created_names": created[:100]}
+
+# ---------- Release Readiness ----------
+@api.get("/release-readiness")
+async def release_readiness(version: str, user=Depends(get_current_user)):
+    evals = await crud_list("evaluations", {"model": "Bassett", "bassett_version": version})
+    tcs = {t["id"]: t for t in await crud_list("testcases")}
+    # latest eval per testcase
+    latest = {}
+    for e in sorted(evals, key=lambda x: x.get("created_at", "")):
+        latest[e["testcase_id"]] = e
+    evals = list(latest.values())
+    passed = [e for e in evals if e.get("final_result") in PASS_SET]
+    failed = [e for e in evals if e.get("final_result") in FAIL_SET]
+    critical_fails = [e for e in evals if e.get("final_result") == "Critical Fail"]
+    evaluated = len(passed) + len(failed)
+    pass_rate = round(len(passed) / evaluated * 100, 1) if evaluated else 0
+    scored = [e for e in evals if e.get("overall_score") is not None]
+    avg_score = round(sum(e["overall_score"] for e in scored) / len(scored), 1) if scored else 0
+
+    all_findings = await crud_list("findings")
+    open_findings = [f for f in all_findings if f.get("developer_status") not in CLOSED_FINDING]
+    version_findings = [f for f in open_findings if f.get("version_found") == version]
+    open_crit5 = [f for f in open_findings if (f.get("criticality") or 0) >= 5]
+    open_crit4 = [f for f in open_findings if (f.get("criticality") or 0) == 4]
+
+    runs = [r for r in await crud_list("regression_runs") if r.get("bassett_version") == version]
+    reg = sorted(runs, key=lambda r: r.get("run_date", ""))[-1] if runs else None
+    newly_failing = reg.get("newly_failing", 0) if reg else 0
+
+    blockers = []
+    for f in open_crit5:
+        blockers.append({"type": "Critical Finding", "label": f.get("title", ""), "detail": f"Criticality 5 · {f.get('developer_status')}", "link_id": f["id"], "link_type": "finding"})
+    for e in critical_fails:
+        tc = tcs.get(e["testcase_id"], {})
+        blockers.append({"type": "Critical Fail Evaluation", "label": tc.get("name", e["testcase_id"]), "detail": f"Score {e.get('overall_score', '—')} · Critical Fail", "link_id": e["testcase_id"], "link_type": "testcase"})
+    if newly_failing:
+        blockers.append({"type": "Regression", "label": f"{newly_failing} newly failing regression test(s)", "detail": f"Suite: {reg.get('suite_name', '')}", "link_id": "", "link_type": ""})
+
+    if open_crit5 or critical_fails or (evaluated and pass_rate < 70):
+        recommendation, reason = "NO-GO", "Open criticality-5 findings, Critical Fail evaluations, or pass rate below 70%."
+    elif open_crit4 or newly_failing or (evaluated and pass_rate < 85) or not evaluated:
+        recommendation, reason = "CONDITIONAL", "High-criticality open findings, new regressions, or pass rate below 85% — release with mitigations."
+    else:
+        recommendation, reason = "GO", "Pass rate ≥ 85%, no critical blockers, no new regressions."
+
+    failed_tests = [{"testcase_id": e["testcase_id"], "name": tcs.get(e["testcase_id"], {}).get("name", "?"),
+                     "result": e.get("final_result"), "score": e.get("overall_score"),
+                     "criticality": tcs.get(e["testcase_id"], {}).get("criticality")} for e in failed]
+    return {"version": version, "recommendation": recommendation, "reason": reason,
+            "pass_rate": pass_rate, "avg_score": avg_score, "evaluated": evaluated,
+            "passed": len(passed), "failed": len(failed), "critical_fail_evals": len(critical_fails),
+            "open_findings": len(open_findings), "open_findings_version": len(version_findings),
+            "open_crit5": len(open_crit5), "open_crit4": len(open_crit4),
+            "regression": reg, "newly_failing": newly_failing, "blockers": blockers,
+            "failed_tests": failed_tests,
+            "open_finding_list": [{"id": f["id"], "title": f.get("title"), "criticality": f.get("criticality"),
+                                   "developer_status": f.get("developer_status"), "finding_type": f.get("finding_type")}
+                                  for f in sorted(open_findings, key=lambda x: -(x.get("criticality") or 0))[:20]]}
+
+# ---------- Live model runs ----------
+EMERGENT_LLM_KEY = os.environ.get("EMERGENT_LLM_KEY")
+BENCH_SYSTEM = "You are a helpful AI assistant. Answer the user's zoning and land-use questions directly and cite ordinance sections or sources when you can."
+
+async def _run_benchmark(provider, model_name, prompts):
+    chat = LlmChat(api_key=EMERGENT_LLM_KEY, session_id=f"run-{new_id()}",
+                   system_message=BENCH_SYSTEM).with_model(provider, model_name)
+    out = []
+    for p in prompts:
+        resp = await chat.send_message(UserMessage(text=p["text"]))
+        out.append({"turn": p["turn"], "text": str(resp)})
+    return out
+
+def _extract_bassett_text(payload):
+    if isinstance(payload, dict):
+        for k in ("answer", "response", "message", "result", "text", "output"):
+            if payload.get(k):
+                return payload[k] if isinstance(payload[k], str) else str(payload[k])
+        if isinstance(payload.get("data"), dict):
+            return _extract_bassett_text(payload["data"])
+        import json as _json
+        return _json.dumps(payload)[:5000]
+    return str(payload)
+
+async def _run_bassett(url, key, prompts):
+    out = []
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["x-api-key"] = key
+        headers["Authorization"] = f"Bearer {key}"
+    async with httpx.AsyncClient(timeout=90) as hc:
+        for p in prompts:
+            body = {"question": p["text"], "query": p["text"]}
+            if key:
+                body["api_key"] = key
+            r = await hc.post(url, json=body,
+                              headers=headers, params={"api_key": key} if key else None)
+            if r.status_code >= 400:
+                raise RuntimeError(f"Bassett API returned {r.status_code}: {r.text[:300]}")
+            try:
+                text = _extract_bassett_text(r.json())
+            except ValueError:
+                text = r.text[:5000]
+            out.append({"turn": p["turn"], "text": text})
+    return out
+
+@api.post("/testcases/{id}/run")
+async def run_models(id: str, body: Dict[str, Any], user=Depends(require_writer)):
+    tc = await crud_get("testcases", id)
+    prompts = [p for p in (tc.get("prompts") or []) if (p.get("text") or "").strip()]
+    if not prompts:
+        raise HTTPException(400, "Test case has no prompts to run")
+    models = body.get("models") or ["Bassett", "ChatGPT", "Claude"]
+    cfg = await db.config.find_one({"id": "global"}) or {}
+    integ = cfg.get("integrations") or {}
+    chatgpt_model = integ.get("chatgpt_model") or "gpt-5.4"
+    claude_model = integ.get("claude_model") or "claude-sonnet-4-6"
+    bassett_url = integ.get("bassett_api_url") or ""
+    bassett_key = integ.get("bassett_api_key") or ""
+    active_version = ""
+    v = await db.versions.find_one({"active": True}, {"_id": 0})
+    if v:
+        active_version = v.get("name", "")
+
+    async def run_one(m):
+        try:
+            if m == "ChatGPT":
+                turns = await _run_benchmark("openai", chatgpt_model, prompts)
+                mv = chatgpt_model
+            elif m == "Claude":
+                turns = await _run_benchmark("anthropic", claude_model, prompts)
+                mv = claude_model
+            elif m == "Bassett":
+                if not bassett_url:
+                    raise RuntimeError("Bassett API URL not configured. Set it in Administration → Integrations.")
+                turns = await _run_bassett(bassett_url, bassett_key, prompts)
+                mv = active_version
+            else:
+                raise RuntimeError(f"Unknown model {m}")
+            return m, {"ok": True, "turns": turns, "model_version": mv}
+        except Exception as e:
+            logger.warning(f"Live run failed for {m}: {e}")
+            return m, {"ok": False, "error": str(e)[:500]}
+
+    results = dict(await asyncio.gather(*[run_one(m) for m in models]))
+    for m, res in results.items():
+        if not res["ok"]:
+            continue
+        await db.responses.delete_many({"testcase_id": id, "model": m})
+        for t in res["turns"]:
+            await db.responses.insert_one({"id": new_id(), "testcase_id": id, "model": m,
+                                           "model_version": res["model_version"], "turn": t["turn"],
+                                           "response": t["text"], "citations": "", "capture_method": "live_api",
+                                           "created_at": now_iso(), "created_by": user["name"]})
+        await log_activity("testcases", id, f"live run captured · {m}", user)
+    captured = [m for m, r in results.items() if r["ok"]]
+    if captured and tc.get("status") in ("Draft", "Ready to Test"):
+        await db.testcases.update_one({"id": id}, {"$set": {"status": "Testing", "updated_at": now_iso()}})
+    return {"results": {m: {k: v for k, v in r.items() if k != "turns"} for m, r in results.items()}}
+
 # ---------- Seed ----------
 @api.post("/seed")
 async def seed(user=Depends(get_current_user)):
@@ -466,6 +741,10 @@ DEFAULT_CONFIG = {
     "roles": ["admin", "qa_manager", "tester", "developer", "viewer"],
     "environments": ["Production", "Staging", "Development", "Experimental"],
     "demo_statuses": ["Not Reviewed", "Potential Demo", "Needs Cleanup", "Approved", "Retired"],
+    "annotation_types": ["Incorrect Fact", "Citation Problem", "Hallucination", "Outdated Regulation",
+                         "Misinterpretation", "Incorrect Calculation", "Missing Context", "Unsupported Claim", "Other"],
+    "integrations": {"bassett_api_url": "https://api.zoneomics.com/v2/ask", "bassett_api_key": "",
+                     "chatgpt_model": "gpt-5.4", "claude_model": "claude-sonnet-4-6"},
 }
 
 @app.on_event("startup")
@@ -488,6 +767,15 @@ async def startup():
                                        "password_hash": hash_password("Password1!"), "created_at": now_iso(), "active": True})
     if not await db.config.find_one({"id": "global"}):
         await db.config.insert_one(dict(DEFAULT_CONFIG))
+    else:
+        cfg = await db.config.find_one({"id": "global"})
+        patch = {}
+        if "integrations" not in cfg:
+            patch["integrations"] = DEFAULT_CONFIG["integrations"]
+        if "annotation_types" not in cfg:
+            patch["annotation_types"] = DEFAULT_CONFIG["annotation_types"]
+        if patch:
+            await db.config.update_one({"id": "global"}, {"$set": patch})
     if await db.testcases.count_documents({}) == 0:
         await run_seed()
 

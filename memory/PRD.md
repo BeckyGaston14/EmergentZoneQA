@@ -31,10 +31,19 @@ Administrator, QA Manager, Tester, Developer/Product, Viewer (read-only).
 - Seed data: 10 sample tests (pass, citation fail, benchmark win, Bassett win, missing info, hallucination, calculation, multi-turn, retest, regression).
 - Tested: backend 25/25 pytest; frontend core flows verified end-to-end.
 
+## Implemented (2026-02 session 2) — all tested 45/45 backend + 12/12 UI flows
+- **Response Annotation**: select text in any captured response → floating Annotate button → typed issue (config `annotation_types`) + note anchored to exact excerpt (start/end offsets). Highlights render inline with tooltips; annotation list per response with delete + promote-to-Finding (links `finding_id`). Collection: `annotations`; included in `/api/testcases/{id}/full`.
+- **Bulk CSV Import**: Test Cases → Import CSV → client-side parse → auto-guessed column mapping UI → optional project assignment → POST `/api/import/testcases` with duplicate detection (name + municipality), auto-creates unknown municipalities, created/skipped summary. Imported docs tagged `source: csv_import`.
+- **Google Sign-In**: Emergent-managed Google auth alongside email/password. `POST /api/auth/google/session` exchanges session_id → app JWT (same localStorage `zq_token` flow). New Google users default to `viewer`; admin can change roles via `PUT /api/users/{id}/role` (dropdown in Admin → Users & Roles). Hash-fragment callback handled by AuthCallback before routing.
+- **Release Readiness** (`/release`): per-version GO / CONDITIONAL / NO-GO banner with reason, pass rate, avg score, failed tests, open findings (crit-4/5), regression run, blockers list. Logic: NO-GO if open crit-5 findings / Critical Fail evals / pass<70; CONDITIONAL if crit-4 / new regressions / pass<85. `GET /api/release-readiness?version=`.
+- **Live Model Runs**: Run All Models + per-model buttons on test case Responses tab. `POST /api/testcases/{id}/run` — ChatGPT (gpt-5.4) + Claude (claude-sonnet-4-6) via EMERGENT_LLM_KEY (verified real responses); Bassett via configurable endpoint (Admin → Integrations, default https://api.zoneomics.com/v2/ask — **user must paste Bassett API key**, until then Bassett run returns a clear error). Live captures replace prior responses for that model, tagged `capture_method: live_api` + Live API badge.
+- Admin → Integrations tab: Bassett API URL/key (key masked on GET; blank preserves, null clears), ChatGPT/Claude model names.
+- Backend test suite at /app/backend/tests (45 tests: 25 regression + 20 new-feature).
+
 ## Backlog / Remaining (P1/P2)
-- P1: Emergent Google login (second auth method), attachments/file upload, response text annotation & source-by-source citation QA, claim-level QA.
-- P1: CSV bulk import + import from existing Lovable app, duplicate detection, saved views & persistent filters.
-- P2: Calendar, in-app notifications (+ future Slack/email), test variants, peer-review/double-review & disagreement tracking, Release Readiness & Executive Summary views, live Bassett/OpenAI/Anthropic API connectors + AI-assisted preliminary scoring.
+- P1: User pastes Bassett API key in Admin → Integrations to activate Bassett live runs (only remaining step for feature 5).
+- P1: Attachments/file upload, claim-level QA & source-by-source citation verification, saved views & persistent filters.
+- P2: Calendar, in-app notifications (+ future Slack/email), test variants, peer-review/double-review & disagreement tracking, Executive Summary view, AI-assisted preliminary scoring, bulk import from existing Lovable app.
 
 ## Next Tasks
 See Next Action Items in finish summary.

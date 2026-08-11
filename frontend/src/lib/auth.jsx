@@ -9,6 +9,8 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    // If returning from Google OAuth callback, skip the /me check — AuthCallback establishes the session first.
+    if (window.location.hash?.includes("session_id=")) { setLoading(false); return; }
     const t = localStorage.getItem("zq_token");
     if (!t) { setLoading(false); return; }
     api.get("/auth/me").then((r) => setUser(r.data)).catch(() => localStorage.removeItem("zq_token")).finally(() => setLoading(false));
@@ -27,5 +29,5 @@ export function AuthProvider({ children }) {
     setUser(null);
   };
 
-  return <AuthCtx.Provider value={{ user, loading, login, logout }}>{children}</AuthCtx.Provider>;
+  return <AuthCtx.Provider value={{ user, loading, login, logout, setSession: setUser }}>{children}</AuthCtx.Provider>;
 }

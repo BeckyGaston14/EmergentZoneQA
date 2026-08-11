@@ -2,12 +2,17 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { useConfig } from "../lib/hooks";
+import { useAuth } from "../lib/auth";
 import { PageHeader } from "../components/shared";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
+import { Label } from "../components/ui/label";
 import { toast } from "sonner";
-import { Plus, X } from "lucide-react";
+import { Plus, X, Plug } from "lucide-react";
+
+const ROLES = ["admin", "qa_manager", "tester", "developer", "viewer"];
 
 const LOOKUPS = [
   ["categories", "Test Categories"], ["test_types", "Test Types"], ["failure_modes", "Failure Modes"],
@@ -18,22 +23,36 @@ const LOOKUPS = [
 
 export default function Admin() {
   const { data: config, refetch } = useConfig();
-  const { data: users = [] } = useQuery({ queryKey: ["users"], queryFn: async () => (await api.get("/users")).data });
+  const { user: me } = useAuth();
+  const { data: users = [], refetch: refetchUsers } = useQuery({ queryKey: ["users"], queryFn: async () => (await api.get("/users")).data });
   const { data: models = [] } = useQuery({ queryKey: ["models"], queryFn: async () => (await api.get("/models")).data });
   const { data: versions = [] } = useQuery({ queryKey: ["versions"], queryFn: async () => (await api.get("/versions")).data });
   const [newItem, setNewItem] = useState({});
+  const [integ, setInteg] = useState(null);
 
   const saveList = async (key, list) => { await api.put("/config", { [key]: list }); toast.success("Saved"); refetch(); };
   const addItem = (key) => { const v = (newItem[key] || "").trim(); if (!v) return; saveList(key, [...(config[key] || []), v]); setNewItem({ ...newItem, [key]: "" }); };
   const rmItem = (key, v) => saveList(key, config[key].filter((x) => x !== v));
 
+  const changeRole = async (id, role) => {
+    try { await api.put(`/users/${id}/role`, { role }); toast.success("Role updated"); refetchUsers(); }
+    catch (e) { toast.error(e.response?.data?.detail || "Failed to update role"); }
+  };
+
+  const saveIntegrations = async () => {
+    await api.put("/config", { integrations: integ });
+    toast.success("Integration settings saved");
+    setInteg(null); refetch();
+  };
+
   if (!config) return <div className="text-muted-foreground">Loading…</div>;
+  const cfgInteg = integ || config.integrations || {};
 
   return (
     <div>
       <PageHeader title="Administration" subtitle="Configurable lookups, scoring, users, models & Bassett versions." />
       <Tabs defaultValue="lookups">
-        <TabsList><TabsTrigger value="lookups">Lookups</TabsTrigger><TabsTrigger value="dimensions">Scoring Dimensions</TabsTrigger><TabsTrigger value="models">Models</TabsTrigger><TabsTrigger value="versions">Bassett Versions</TabsTrigger><TabsTrigger value="users">Users & Roles</TabsTrigger></TabsList>
+        <TabsList><TabsTrigger value="lookups">Lookups</TabsTrigger><TabsTrigger value="dimensions">Scoring Dimensions</TabsTrigger><TabsTrigger value="models">Models</TabsTrigger><TabsTrigger value="versions">Bassett Versions</TabsTrigger><TabsTrigger value="users">Users & Roles</TabsTrigger><TabsTrigger value="integrations" data-testid="tab-integrations">Integrations</TabsTrigger></TabsList>
 
         <TabsContent value="lookups">
           <div className="grid md:grid-cols-2 gap-4">
@@ -81,9 +100,55 @@ export default function Admin() {
 
         <TabsContent value="users">
           <div className="bg-card border rounded-xl overflow-hidden"><table className="w-full text-sm">
-            <thead className="bg-[var(--paper)] text-left"><tr>{["Name", "Email", "Role"].map((h) => <th key={h} className="px-4 py-2 text-xs uppercase text-muted-foreground">{h}</th>)}</tr></thead>
-            <tbody>{users.map((u) => <tr key={u.id} className="border-t"><td className="px-4 py-2 font-semibold text-[var(--navy)]">{u.name}</td><td className="px-4 py-2">{u.email}</td><td className="px-4 py-2 capitalize">{u.role.replace("_", " ")}</td></tr>)}</tbody>
+            <thead className="bg-[var(--paper)] text-left"><tr>{["Name", "Email", "Sign-in", "Role"].map((h) => <th key={h} className="px-4 py-2 text-xs uppercase text-muted-foreground">{h}</th>)}</tr></thead>
+            <tbody>{users.map((u) => (
+              <tr key={u.id} className="border-t">
+                <td className="px-4 py-2 font-semibold text-[var(--navy)]">{u.name}</td>
+                <td className="px-4 py-2">{u.email}</td>
+                <td className="px-4 py-2 text-xs text-muted-foreground">{u.auth_provider === "google" ? "Google" : "Email"}</td>
+                <td className="px-4 py-2">
+                  {me?.role === "admin" ? (
+                    <Select value={u.role} onValueChange={(v) => changeRole(u.id, v)}>
+                      <SelectTrigger className="h-8 w-40 text-xs capitalize" data-testid={`role-select-${u.email}`}><SelectValue /></SelectTrigger>
+                      <SelectContent>{ROLES.map((r) => <SelectItem key={r} value={r} className="capitalize">{r.replace("_", " ")}</SelectItem>)}</SelectContent>
+                    </Select>
+                  ) : <span className="capitalize">{u.role.replace("_", " ")}</span>}
+                </td>
+              </tr>
+            ))}</tbody>
           </table></div>
+          <p className="text-xs text-muted-foreground mt-2">New Google sign-ins start as <b>Viewer</b> (read-only) until an admin upgrades them here.</p>
+        </TabsContent>
+
+        <TabsContent value="integrations">
+          <div className="grid md:grid-cols-2 gap-4">
+            <div className="bg-card border rounded-xl p-5 space-y-4">
+              <h3 className="font-semibold font-display text-[var(--navy)] flex items-center gap-2"><Plug size={16} /> Bassett API (live runs)</h3>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold text-muted-foreground">API Endpoint URL</Label>
+                <Input data-testid="bassett-url-input" value={cfgInteg.bassett_api_url || ""} onChange={(e) => setInteg({ ...cfgInteg, bassett_api_url: e.target.value })} placeholder="https://api.zoneomics.com/v2/ask" />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold text-muted-foreground">API Key {config.integrations?.bassett_api_key_set && <span className="text-green-700">· configured</span>}</Label>
+                <Input data-testid="bassett-key-input" type="password" value={cfgInteg.bassett_api_key || ""} onChange={(e) => setInteg({ ...cfgInteg, bassett_api_key: e.target.value })} placeholder={config.integrations?.bassett_api_key_set ? "•••••••• (leave blank to keep)" : "Paste Bassett API key"} />
+              </div>
+            </div>
+            <div className="bg-card border rounded-xl p-5 space-y-4">
+              <h3 className="font-semibold font-display text-[var(--navy)]">Benchmark Models (Emergent Universal Key)</h3>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold text-muted-foreground">ChatGPT model</Label>
+                <Input data-testid="chatgpt-model-input" value={cfgInteg.chatgpt_model || ""} onChange={(e) => setInteg({ ...cfgInteg, chatgpt_model: e.target.value })} placeholder="gpt-5.4" />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold text-muted-foreground">Claude model</Label>
+                <Input data-testid="claude-model-input" value={cfgInteg.claude_model || ""} onChange={(e) => setInteg({ ...cfgInteg, claude_model: e.target.value })} placeholder="claude-sonnet-4-6" />
+              </div>
+              <p className="text-xs text-muted-foreground">ChatGPT & Claude live runs are billed to your Emergent Universal Key balance.</p>
+            </div>
+          </div>
+          <div className="mt-4">
+            <Button data-testid="save-integrations-btn" disabled={!integ} onClick={saveIntegrations} className="bg-[var(--orange)] hover:bg-[var(--orange-600)]">Save Integration Settings</Button>
+          </div>
         </TabsContent>
       </Tabs>
     </div>

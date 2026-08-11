@@ -1,17 +1,25 @@
 import { useState } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api } from "../lib/api";
+import { api, formatApiErrorDetail } from "../lib/api";
 import { useConfig } from "../lib/hooks";
+import { useAuth } from "../lib/auth";
 import { CritBadge, ResultBadge, ScorePill } from "../components/shared";
+import { AnnotatedResponse } from "../components/AnnotatedResponse";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Textarea } from "../components/ui/textarea";
 import { FormModal, Field, ListSelect } from "../components/forms";
-import { ArrowLeft, Plus, Flag, Columns3, Star } from "lucide-react";
+import { ArrowLeft, Plus, Flag, Columns3, Star, Zap, Play, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { RESULT_COLORS } from "../lib/api";
+
+const ANN_TO_FINDING = {
+  "Citation Problem": "citation problem", "Hallucination": "hallucination",
+  "Outdated Regulation": "outdated ordinance", "Misinterpretation": "incorrect interpretation",
+  "Incorrect Calculation": "incorrect calculation", "Missing Context": "missing context",
+};
 
 const MODELS = ["Bassett", "ChatGPT", "Claude"];
 const MODEL_COLORS = { Bassett: "#f47b20", ChatGPT: "#10a37f", Claude: "#a855f7" };
@@ -21,19 +29,54 @@ export default function TestCaseDetail() {
   const { id } = useParams();
   const nav = useNavigate();
   const qc = useQueryClient();
+  const { user } = useAuth();
   const { data: config } = useConfig();
   const { data, isLoading } = useQuery({ queryKey: ["tc-full", id], queryFn: async () => (await api.get(`/testcases/${id}/full`)).data });
   const [respModal, setRespModal] = useState(null);
   const [evalModal, setEvalModal] = useState(null);
   const [findModal, setFindModal] = useState(false);
   const [goldModal, setGoldModal] = useState(false);
+  const [annotModal, setAnnotModal] = useState(null);
+  const [running, setRunning] = useState(false);
+
+  const canWrite = user && user.role !== "viewer";
 
   if (isLoading || !data) return <div className="text-muted-foreground">Loading test case…</div>;
-  const { testcase: tc, responses, gold_standard, evaluations, findings, retests, activities, evidence, project, municipality, property } = data;
+  const { testcase: tc, responses, gold_standard, evaluations, findings, retests, activities, evidence, project, municipality, property, annotations = [] } = data;
   const evalFor = (m) => evaluations.filter((e) => e.model === m).slice(-1)[0];
   const respFor = (m) => responses.filter((r) => r.model === m).sort((a, b) => a.turn - b.turn);
 
   const refresh = () => qc.invalidateQueries({ queryKey: ["tc-full", id] });
+
+  const runModels = async (models) => {
+    setRunning(true);
+    toast.info(`Running ${models.join(", ")} — this may take up to a minute…`);
+    try {
+      const { data: res } = await api.post(`/testcases/${id}/run`, { models });
+      Object.entries(res.results).forEach(([m, r]) =>
+        r.ok ? toast.success(`${m}: response captured`) : toast.error(`${m}: ${r.error}`, { duration: 9000 }));
+      refresh();
+    } catch (e) {
+      toast.error(formatApiErrorDetail(e.response?.data?.detail) || "Run failed");
+    } finally { setRunning(false); }
+  };
+
+  const deleteAnnotation = async (a) => { await api.delete(`/annotations/${a.id}`); toast.success("Annotation removed"); refresh(); };
+
+  const promoteAnnotation = async (a) => {
+    const { data: f } = await api.post("/findings", {
+      title: `${a.annotation_type}: “${(a.quoted_text || "").slice(0, 60)}${(a.quoted_text || "").length > 60 ? "…" : ""}”`,
+      finding_type: ANN_TO_FINDING[a.annotation_type] || "Bassett error",
+      criticality: tc.criticality || 3, developer_status: "New",
+      description: `Annotated excerpt from ${a.model} response:\n“${a.quoted_text}”\n\nNote: ${a.note || "—"}`,
+      testcase_id: tc.id, project_id: tc.project_id, category: tc.category,
+      annotation_id: a.id, model: a.model, retest_required: true, retest_status: "Pending", status_history: [],
+    });
+    await api.put(`/annotations/${a.id}`, { finding_id: f.id });
+    toast.success("Finding created from annotation");
+    refresh();
+  };
+
 
   return (
     <div>
@@ -81,19 +124,42 @@ export default function TestCaseDetail() {
         </TabsContent>
 
         <TabsContent value="responses">
-          <div className="flex justify-end mb-3"><Button size="sm" variant="outline" onClick={() => setRespModal({ model: "Bassett", turn: 1, response: "", citations: "" })}><Plus size={14} className="mr-1" /> Add Response</Button></div>
+          <div className="flex items-center justify-between mb-3 gap-3 flex-wrap">
+            <p className="text-xs text-muted-foreground">Select text inside a response to annotate an error or citation issue at that exact spot.</p>
+            <div className="flex gap-2">
+              {canWrite && (
+                <Button size="sm" className="bg-[var(--navy)] hover:bg-[#232f73]" disabled={running} onClick={() => runModels(MODELS)} data-testid="run-all-models-btn">
+                  {running ? <Loader2 size={14} className="mr-1 animate-spin" /> : <Zap size={14} className="mr-1" />}
+                  {running ? "Running…" : "Run All Models"}
+                </Button>
+              )}
+              <Button size="sm" variant="outline" onClick={() => setRespModal({ model: "Bassett", turn: 1, response: "", citations: "" })}><Plus size={14} className="mr-1" /> Add Response</Button>
+            </div>
+          </div>
           <div className="grid lg:grid-cols-3 gap-4">
             {MODELS.map((m) => (
               <div key={m} className="bg-card border rounded-xl overflow-hidden flex flex-col" data-testid={`resp-col-${m}`}>
                 <div className="px-4 py-2.5 text-white font-semibold font-display flex items-center justify-between" style={{ background: MODEL_COLORS[m] }}>
-                  <span>{m}</span>{evalFor(m) && <ScorePill score={evalFor(m).overall_score} />}
+                  <span className="flex items-center gap-2">{m}
+                    {canWrite && (
+                      <button title={`Run in ${m}`} disabled={running} onClick={() => runModels([m])} data-testid={`run-${m}-btn`}
+                        className="rounded-full bg-white/20 hover:bg-white/35 p-1 transition-colors disabled:opacity-50">
+                        {running ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />}
+                      </button>
+                    )}
+                  </span>
+                  {evalFor(m) && <ScorePill score={evalFor(m).overall_score} />}
                 </div>
                 <div className="p-4 space-y-3 flex-1">
                   {respFor(m).length === 0 && <p className="text-sm text-muted-foreground">No response captured.</p>}
                   {respFor(m).map((r) => (
                     <div key={r.id}>
-                      {(tc.prompts || []).length > 1 && <div className="text-[10px] font-bold text-muted-foreground uppercase mb-1">Turn {r.turn}</div>}
-                      <p className="text-sm prose-response">{r.response}</p>
+                      <div className="flex items-center gap-2 mb-1">
+                        {(tc.prompts || []).length > 1 && <span className="text-[10px] font-bold text-muted-foreground uppercase">Turn {r.turn}</span>}
+                        {r.capture_method === "live_api" && <span className="text-[9px] font-bold uppercase tracking-wide bg-emerald-100 text-emerald-700 rounded-full px-1.5 py-0.5">Live API{r.model_version ? ` · ${r.model_version}` : ""}</span>}
+                      </div>
+                      <AnnotatedResponse response={r} annotations={annotations} canAnnotate={canWrite}
+                        onAnnotate={(a) => setAnnotModal(a)} onDeleteAnnotation={deleteAnnotation} onPromote={promoteAnnotation} />
                       {r.citations && <div className="mt-1.5 text-xs bg-[var(--paper)] rounded px-2 py-1 text-[var(--navy)]"><b>Citations:</b> {r.citations}</div>}
                     </div>
                   ))}
@@ -185,7 +251,32 @@ export default function TestCaseDetail() {
       {evalModal && <EvalModal data={evalModal} setData={setEvalModal} config={config} onDone={refresh} />}
       {findModal && <FindingModal open={findModal} setOpen={setFindModal} tc={tc} project={project} config={config} onDone={refresh} />}
       {goldModal && <GoldModal open={goldModal} setOpen={setGoldModal} existing={gold_standard} tcId={id} onDone={refresh} />}
+      {annotModal && <AnnotationModal data={annotModal} setData={setAnnotModal} tcId={id} config={config} onDone={refresh} />}
     </div>
+  );
+}
+
+function AnnotationModal({ data, setData, tcId, config, onDone }) {
+  const [type, setType] = useState("Incorrect Fact");
+  const [note, setNote] = useState("");
+  const save = async () => {
+    await api.post("/annotations", {
+      testcase_id: tcId, response_id: data.response_id, model: data.model,
+      start: data.start, end: data.end, quoted_text: data.quoted_text,
+      annotation_type: type, note,
+    });
+    toast.success("Annotation added");
+    setData(null); onDone();
+  };
+  return (
+    <FormModal open onOpenChange={() => setData(null)} title="Annotate Response Excerpt" onSubmit={save} submitLabel="Add Annotation">
+      <div className="text-sm bg-amber-50 border border-amber-200 rounded-lg p-3">
+        <span className="text-[10px] font-bold uppercase text-amber-700 block mb-1">Selected excerpt · {data.model}</span>
+        “{(data.quoted_text || "").slice(0, 300)}{(data.quoted_text || "").length > 300 ? "…" : ""}”
+      </div>
+      <Field label="Issue Type"><ListSelect options={config?.annotation_types} value={type} onChange={setType} testid="annotation-type-select" /></Field>
+      <Field label="Note (what's wrong here?)"><Textarea rows={3} value={note} onChange={(e) => setNote(e.target.value)} data-testid="annotation-note" /></Field>
+    </FormModal>
   );
 }
 

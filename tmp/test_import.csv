@@ -1,0 +1,3 @@
+name,municipality,state,category,criticality,difficulty,prompt,status
+TEST_UI_Import_A,Sample City,CA,Zoning Code Requirements,3,2,What is the height limit?,Draft
+TEST_UI_Import_B,Sample City,CA,Compliance,2,1,Setback rules?,Draft

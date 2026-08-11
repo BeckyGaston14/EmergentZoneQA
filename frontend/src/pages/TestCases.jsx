@@ -6,10 +6,11 @@ import { useConfig, useSave } from "../lib/hooks";
 import { PageHeader } from "../components/shared";
 import { CritBadge, ResultBadge } from "../components/shared";
 import { FormModal, Field, SelectOrAdd, ListSelect, DimSelect } from "../components/forms";
+import { ImportCsvModal } from "../components/ImportCsvModal";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Textarea } from "../components/ui/textarea";
-import { Plus, Trash2, X } from "lucide-react";
+import { Plus, Trash2, X, Upload } from "lucide-react";
 import { toast } from "sonner";
 
 const MUNI_ADD = [{ key: "name", label: "Municipality" }, { key: "state", label: "State" }];
@@ -22,6 +23,7 @@ export default function TestCases() {
   const { data = [] } = useQuery({ queryKey: ["tc-enriched"], queryFn: async () => (await api.get("/list/testcases-enriched")).data });
   const save = useSave("testcases");
   const [open, setOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [f, setF] = useState(null);
 
   const openNew = () => { setF({ status: "Draft", criticality: 3, difficulty: 2, test_type: "Single Prompt", prompts: [{ turn: 1, text: "" }], expected_behaviors: [] }); setOpen(true); };
@@ -39,8 +41,10 @@ export default function TestCases() {
   return (
     <div>
       <PageHeader title="Test Cases" subtitle="The central QA object — Bassett vs. benchmarks, evaluated against Gold Standards.">
+        <Button data-testid="import-csv-btn" variant="outline" onClick={() => setImportOpen(true)}><Upload size={15} className="mr-1" /> Import CSV</Button>
         <Button data-testid="add-testcase-btn" onClick={openNew} className="bg-[var(--orange)] hover:bg-[var(--orange-600)]"><Plus size={16} className="mr-1" /> New Test Case</Button>
       </PageHeader>
+      <ImportCsvModal open={importOpen} onOpenChange={setImportOpen} />
       <div className="bg-card rounded-xl border overflow-hidden">
         <table className="w-full text-sm">
           <thead className="bg-[var(--paper)] text-left">
