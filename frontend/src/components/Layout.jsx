@@ -1,27 +1,55 @@
 import { NavLink, useNavigate } from "react-router-dom";
 import { useAuth } from "../lib/auth";
+import { useQuery } from "@tanstack/react-query";
+import { api } from "../lib/api";
 import {
   LayoutDashboard, FolderKanban, FlaskConical, Building2, MapPin, Columns3,
-  Flag, RefreshCw, FileText, Star, BarChart3, Settings, LogOut, ShieldCheck, Search, Trophy, Rocket,
+  Flag, RefreshCw, FileText, Star, BarChart3, Settings, LogOut, ShieldCheck, Search, Trophy, Rocket, Briefcase,
 } from "lucide-react";
 import { Input } from "./ui/input";
 import { useState } from "react";
 
-const NAV = [
-  { to: "/", label: "Dashboard", icon: LayoutDashboard, end: true },
-  { to: "/performance", label: "Bassett Performance", icon: Trophy },
-  { to: "/projects", label: "Testing Projects", icon: FolderKanban },
-  { to: "/testcases", label: "Test Cases", icon: FlaskConical },
-  { to: "/municipalities", label: "Municipalities", icon: Building2 },
-  { to: "/properties", label: "Properties", icon: MapPin },
-  { to: "/comparison", label: "AI Comparison", icon: Columns3 },
-  { to: "/findings", label: "Findings", icon: Flag },
-  { to: "/regression", label: "Regression Testing", icon: RefreshCw },
-  { to: "/release", label: "Release Readiness", icon: Rocket },
-  { to: "/evidence", label: "Ordinance Evidence", icon: FileText },
-  { to: "/demos", label: "Demo Library", icon: Star },
-  { to: "/reports", label: "Reports", icon: BarChart3 },
-  { to: "/admin", label: "Administration", icon: Settings },
+const SECTIONS = [
+  {
+    label: "Overview",
+    items: [
+      { to: "/", label: "Dashboard", icon: LayoutDashboard, end: true },
+      { to: "/performance", label: "Bassett Performance", icon: Trophy },
+      { to: "/projects", label: "Testing Projects", icon: FolderKanban, count: "active_projects" },
+      { to: "/testcases", label: "Test Cases", icon: FlaskConical, count: "total_tests" },
+    ],
+  },
+  {
+    label: "Data",
+    items: [
+      { to: "/municipalities", label: "Municipalities", icon: Building2 },
+      { to: "/properties", label: "Properties", icon: MapPin },
+    ],
+  },
+  {
+    label: "Evaluation",
+    items: [
+      { to: "/comparison", label: "AI Comparison", icon: Columns3 },
+      { to: "/findings", label: "Findings", icon: Flag, count: "open_findings" },
+      { to: "/regression", label: "Regression Testing", icon: RefreshCw },
+      { to: "/evidence", label: "Ordinance Evidence", icon: FileText },
+      { to: "/release", label: "Release Readiness", icon: Rocket },
+    ],
+  },
+  {
+    label: "Output",
+    items: [
+      { to: "/demos", label: "Demo Library", icon: Star, count: "demo_approved" },
+      { to: "/reports", label: "Reports", icon: BarChart3 },
+      { to: "/executive", label: "Executive Summary", icon: Briefcase },
+    ],
+  },
+  {
+    label: "System",
+    items: [
+      { to: "/admin", label: "Administration", icon: Settings },
+    ],
+  },
 ];
 
 const ROLE_LABEL = { admin: "Administrator", qa_manager: "QA Manager", tester: "Tester", developer: "Developer", viewer: "Viewer" };
@@ -30,6 +58,7 @@ export default function Layout({ children }) {
   const { user, logout } = useAuth();
   const nav = useNavigate();
   const [q, setQ] = useState("");
+  const { data: stats } = useQuery({ queryKey: ["stats"], queryFn: async () => (await api.get("/dashboard/stats")).data, staleTime: 30000 });
 
   return (
     <div className="min-h-screen flex bg-[var(--paper)]">
@@ -41,15 +70,29 @@ export default function Layout({ children }) {
             <div className="text-[10px] text-white/60 tracking-wide mt-0.5">BASSETT TESTING</div>
           </div>
         </div>
-        <nav className="flex-1 overflow-y-auto py-3 px-2 space-y-0.5">
-          {NAV.map((n) => (
-            <NavLink key={n.to} to={n.to} end={n.end} data-testid={`nav-${n.label.toLowerCase().replace(/[^a-z]+/g, "-")}`}
-              className={({ isActive }) =>
-                `flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] font-medium transition-colors ${
-                  isActive ? "bg-white/15 text-white" : "text-white/70 hover:bg-white/10 hover:text-white"
-                }`}>
-              <n.icon size={17} /> {n.label}
-            </NavLink>
+        <nav className="flex-1 overflow-y-auto py-3 px-2">
+          {SECTIONS.map((sec) => (
+            <div key={sec.label} className="mb-3">
+              <div className="px-3 pb-1.5 text-[10px] font-bold tracking-[0.12em] uppercase text-white/40">{sec.label}</div>
+              <div className="space-y-0.5">
+                {sec.items.map((n) => {
+                  const count = n.count && stats ? stats[n.count] : null;
+                  return (
+                    <NavLink key={n.to} to={n.to} end={n.end} data-testid={`nav-${n.label.toLowerCase().replace(/[^a-z]+/g, "-")}`}
+                      className={({ isActive }) =>
+                        `flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] font-medium transition-colors ${
+                          isActive ? "bg-white/15 text-white" : "text-white/70 hover:bg-white/10 hover:text-white"
+                        }`}>
+                      <n.icon size={17} className="shrink-0" />
+                      <span className="flex-1 truncate">{n.label}</span>
+                      {count != null && count > 0 && (
+                        <span className="text-[10px] font-bold bg-[var(--orange)] text-white rounded-full min-w-[18px] h-[18px] px-1 flex items-center justify-center">{count}</span>
+                      )}
+                    </NavLink>
+                  );
+                })}
+              </div>
+            </div>
           ))}
         </nav>
         <div className="p-3 border-t border-white/10">

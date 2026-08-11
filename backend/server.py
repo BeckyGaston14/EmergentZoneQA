@@ -3,7 +3,7 @@ from pathlib import Path
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
-import os, uuid, logging
+import os, uuid, logging, json, re
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional, Any, Dict
 
@@ -181,6 +181,7 @@ COLLECTIONS = {
     "versions": "versions",
     "comments": "comments",
     "annotations": "annotations",
+    "claims": "claims",
     "activities": "activities",
     "config": "config",
 }
@@ -264,6 +265,7 @@ async def testcase_full(id: str, user=Depends(get_current_user)):
     tc = await crud_get("testcases", id)
     responses = await crud_list("responses", {"testcase_id": id})
     annotations = await crud_list("annotations", {"testcase_id": id})
+    claims = await crud_list("claims", {"testcase_id": id})
     gold = await db.goldstandards.find_one({"testcase_id": id}, {"_id": 0})
     evals = await crud_list("evaluations", {"testcase_id": id})
     findings = await crud_list("findings", {"testcase_id": id})
@@ -276,7 +278,8 @@ async def testcase_full(id: str, user=Depends(get_current_user)):
     prop = await db.properties.find_one({"id": tc.get("property_id")}, {"_id": 0})
     return {"testcase": tc, "responses": responses, "gold_standard": gold, "evaluations": evals,
             "findings": findings, "retests": retests, "activities": activities, "evidence": evidence,
-            "project": project, "municipality": muni, "property": prop, "annotations": annotations}
+            "project": project, "municipality": muni, "property": prop, "annotations": annotations,
+            "claims": claims}
 
 @api.get("/list/testcases-enriched")
 async def testcases_enriched(user=Depends(get_current_user)):
@@ -671,6 +674,203 @@ async def run_models(id: str, body: Dict[str, Any], user=Depends(require_writer)
     if captured and tc.get("status") in ("Draft", "Ready to Test"):
         await db.testcases.update_one({"id": id}, {"$set": {"status": "Testing", "updated_at": now_iso()}})
     return {"results": {m: {k: v for k, v in r.items() if k != "turns"} for m, r in results.items()}}
+
+# ---------- AI assist (pre-scoring & claim extraction) ----------
+def _parse_llm_json(text):
+    text = (text or "").strip()
+    m = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
+    if m:
+        text = m.group(1).strip()
+    m2 = re.search(r"[\[{].*[\]}]", text, re.S)
+    if m2:
+        text = m2.group(0)
+    return json.loads(text)
+
+async def _ai_assist_call(system, prompt):
+    cfg = await db.config.find_one({"id": "global"}) or {}
+    model = (cfg.get("integrations") or {}).get("ai_assist_model") or "gpt-5.4"
+    chat = LlmChat(api_key=EMERGENT_LLM_KEY, session_id=f"assist-{new_id()}",
+                   system_message=system).with_model("openai", model)
+    resp = await chat.send_message(UserMessage(text=prompt))
+    return str(resp)
+
+@api.post("/testcases/{id}/prescore")
+async def ai_prescore(id: str, body: Dict[str, Any], user=Depends(require_writer)):
+    model = body.get("model") or "Bassett"
+    tc = await crud_get("testcases", id)
+    gold = await db.goldstandards.find_one({"testcase_id": id}, {"_id": 0})
+    if not gold or not gold.get("answer"):
+        raise HTTPException(400, "Create a Gold Standard answer first — AI pre-scoring evaluates against it.")
+    responses = sorted(await crud_list("responses", {"testcase_id": id, "model": model}), key=lambda r: r.get("turn", 1))
+    if not responses:
+        raise HTTPException(400, f"No captured {model} response to score.")
+    cfg = await db.config.find_one({"id": "global"}, {"_id": 0}) or {}
+    dims = cfg.get("eval_dimensions", [])
+    pass_results = cfg.get("pass_results", [])
+    resp_text = "\n\n".join([f"[Turn {r.get('turn', 1)}] {r.get('response', '')}" +
+                             (f"\nCitations: {r['citations']}" if r.get("citations") else "") for r in responses])
+    prompt = f"""Evaluate this AI model's answer to a zoning question against the expert Gold Standard.
+
+QUESTION / PROMPTS:
+{chr(10).join([p.get('text', '') for p in tc.get('prompts', [])])}
+
+GOLD STANDARD ANSWER (authoritative):
+{gold.get('answer', '')}
+Explanation: {gold.get('explanation', '')}
+
+MODEL RESPONSE ({model}):
+{resp_text}
+
+Score each dimension 0-10 (10 = perfect). Use null for dimensions that don't apply (e.g. calculation when no math involved).
+Dimensions (use these exact keys): {json.dumps([{'key': d['key'], 'label': d['label']} for d in dims])}
+
+Then pick final_result from exactly one of: {json.dumps(pass_results)}
+
+Return ONLY JSON, no other text:
+{{"scores": {{"<key>": <0-10 or null>, ...}}, "final_result": "<one of the options>", "rationale": "<2-4 sentence justification citing specific discrepancies or matches with the Gold Standard>"}}"""
+    raw = await _ai_assist_call("You are a strict, precise QA evaluator for zoning and land-use AI answers. You compare model answers to expert Gold Standards and never inflate scores.", prompt)
+    try:
+        draft = _parse_llm_json(raw)
+    except (json.JSONDecodeError, ValueError):
+        raise HTTPException(502, "AI returned an unparseable draft — try again.")
+    scores = {d["key"]: draft.get("scores", {}).get(d["key"]) for d in dims}
+    scores = {k: (max(0, min(10, int(v))) if v is not None else None) for k, v in scores.items()
+              if not isinstance(v, str)}
+    final = draft.get("final_result")
+    if final not in pass_results:
+        final = "Needs Improvement"
+    await log_activity("testcases", id, f"AI pre-score drafted · {model}", user)
+    return {"scores": scores, "final_result": final, "rationale": draft.get("rationale", ""), "model": model}
+
+@api.post("/responses/{id}/extract-claims")
+async def extract_claims(id: str, user=Depends(require_writer)):
+    resp = await crud_get("responses", id)
+    existing = await crud_list("claims", {"response_id": id})
+    if existing:
+        return existing
+    prompt = f"""Split this AI zoning answer into its individual factual claims. A claim is one verifiable statement (a fact, number, regulation, permitted use, requirement, etc.). Attach the citation/source the answer gives for that claim, or "" if none is given.
+
+ANSWER TEXT:
+{resp.get('response', '')}
+
+CITATIONS LISTED: {resp.get('citations', '') or 'none'}
+
+Return ONLY a JSON array (max 12 claims, most important first):
+[{{"claim_text": "<concise restatement of the claim>", "citation": "<source cited for it, or empty string>"}}]"""
+    raw = await _ai_assist_call("You are a meticulous fact-checking assistant that decomposes zoning answers into atomic verifiable claims.", prompt)
+    try:
+        items = _parse_llm_json(raw)
+        assert isinstance(items, list)
+    except (json.JSONDecodeError, ValueError, AssertionError):
+        raise HTTPException(502, "AI returned an unparseable claim list — try again.")
+    docs = []
+    for it in items[:12]:
+        if not isinstance(it, dict) or not (it.get("claim_text") or "").strip():
+            continue
+        d = {"id": new_id(), "testcase_id": resp["testcase_id"], "response_id": id,
+             "model": resp.get("model", ""), "turn": resp.get("turn", 1),
+             "claim_text": it["claim_text"].strip(), "citation": (it.get("citation") or "").strip(),
+             "verdict": "Unreviewed", "note": "", "created_at": now_iso(), "created_by": user["name"]}
+        await db.claims.insert_one(dict(d))
+        docs.append(d)
+    await log_activity("responses", id, f"claims extracted · {len(docs)}", user)
+    return docs
+
+# ---------- Saved views (per-user UI state) ----------
+@api.get("/views/{page}")
+async def get_view(page: str, user=Depends(get_current_user)):
+    doc = await db.saved_views.find_one({"user_id": user["id"], "page": page}, {"_id": 0})
+    return doc or {}
+
+@api.put("/views/{page}")
+async def put_view(page: str, body: Dict[str, Any], user=Depends(get_current_user)):
+    await db.saved_views.update_one({"user_id": user["id"], "page": page},
+                                    {"$set": {"user_id": user["id"], "page": page,
+                                              "state": body.get("state", {}), "updated_at": now_iso()}}, upsert=True)
+    return {"ok": True}
+
+# ---------- Executive summary ----------
+@api.get("/analytics/executive")
+async def analytics_executive(user=Depends(get_current_user)):
+    evals = await crud_list("evaluations")
+    tcs = {t["id"]: t for t in await crud_list("testcases")}
+    findings = await crud_list("findings")
+
+    def quarter_of(iso):
+        try:
+            dt = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+            return f"Q{(dt.month - 1) // 3 + 1} {dt.year}", (dt.year, (dt.month - 1) // 3 + 1)
+        except (ValueError, AttributeError):
+            return None, None
+
+    # quarterly trend per model
+    buckets = {}
+    for e in evals:
+        if e.get("overall_score") is None:
+            continue
+        q, sort_key = quarter_of(e.get("created_at", ""))
+        if not q:
+            continue
+        buckets.setdefault(sort_key, {"quarter": q})
+        buckets[sort_key].setdefault(e.get("model", "?"), []).append(e["overall_score"])
+    trend = []
+    for k in sorted(buckets):
+        row = {"quarter": buckets[k]["quarter"]}
+        for m in ("Bassett", "ChatGPT", "Claude"):
+            vals = buckets[k].get(m, [])
+            if vals:
+                row[m] = round(sum(vals) / len(vals), 1)
+        trend.append(row)
+
+    b = [e for e in evals if e.get("model") == "Bassett"]
+    scored = [e for e in b if e.get("overall_score") is not None]
+    bassett_avg = round(sum(e["overall_score"] for e in scored) / len(scored), 1) if scored else 0
+    passed = len([e for e in b if e.get("final_result") in PASS_SET])
+    failed = len([e for e in b if e.get("final_result") in FAIL_SET])
+    pass_rate = round(passed / (passed + failed) * 100, 1) if (passed + failed) else 0
+
+    # wins/losses vs benchmarks
+    by_tc = {}
+    for e in evals:
+        if e.get("overall_score") is not None:
+            by_tc.setdefault(e["testcase_id"], {})[e.get("model")] = e["overall_score"]
+    wins = losses = 0
+    for tid, models in by_tc.items():
+        bs = models.get("Bassett")
+        others = [v for m, v in models.items() if m != "Bassett"]
+        if bs is None or not others:
+            continue
+        if bs > max(others) + 0.5:
+            wins += 1
+        elif bs < max(others) - 0.5:
+            losses += 1
+
+    open_findings = [f for f in findings if f.get("developer_status") not in CLOSED_FINDING]
+    open_critical = len([f for f in open_findings if (f.get("criticality") or 0) >= 4])
+
+    # top failure modes across findings
+    fm_counts = {}
+    for f in findings:
+        for fm in (f.get("failure_modes") or []):
+            fm_counts[fm] = fm_counts.get(fm, 0) + 1
+    failure_modes = sorted([{"mode": k, "count": v} for k, v in fm_counts.items()],
+                           key=lambda x: -x["count"])[:8]
+
+    # bassett by category
+    cat = {}
+    for e in scored:
+        c = tcs.get(e["testcase_id"], {}).get("category") or "Uncategorized"
+        cat.setdefault(c, []).append(e["overall_score"])
+    categories = sorted([{"category": k, "avg_score": round(sum(v) / len(v), 1), "count": len(v)}
+                         for k, v in cat.items()], key=lambda x: -x["avg_score"])
+
+    bench_scores = [e["overall_score"] for e in evals if e.get("model") != "Bassett" and e.get("overall_score") is not None]
+    bench_avg = round(sum(bench_scores) / len(bench_scores), 1) if bench_scores else 0
+
+    return {"kpis": {"bassett_avg": bassett_avg, "benchmark_avg": bench_avg, "pass_rate": pass_rate,
+                     "wins": wins, "losses": losses, "open_critical": open_critical,
+                     "total_evaluated": passed + failed, "total_findings": len(findings)},
+            "trend": trend, "failure_modes": failure_modes, "categories": categories}
 
 # ---------- Seed ----------
 @api.post("/seed")

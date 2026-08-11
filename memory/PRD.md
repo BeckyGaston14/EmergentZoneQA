@@ -40,10 +40,18 @@ Administrator, QA Manager, Tester, Developer/Product, Viewer (read-only).
 - Admin → Integrations tab: Bassett API URL/key (key masked on GET; blank preserves, null clears), ChatGPT/Claude model names.
 - Backend test suite at /app/backend/tests (45 tests: 25 regression + 20 new-feature).
 
+## Implemented (2026-02 session 2, batch 2) — tested 14/14 backend + 5/5 UI flows (iteration_3)
+- **AI Pre-Scoring**: Evaluate modal "AI Pre-Score" button → `POST /api/testcases/{id}/prescore {model}` sends prompts + Gold Standard + configured eval dimensions to gpt-5.4 (configurable `integrations.ai_assist_model`), returns draft scores/final_result/rationale. Draft-only: reviewer confirms/adjusts then saves (`ai_prescored` flag stored). Requires a Gold Standard (400 otherwise).
+- **Claim-Level QA**: "Claim QA" tab on test case detail. `POST /api/responses/{id}/extract-claims` (AI decomposes response into ≤12 atomic claims with citations, idempotent — returns existing claims without re-calling LLM). Reviewer verdicts per claim (Verified / Partially Correct / Unsupported / Incorrect) + note; verdict summary chips per model. Collection: `claims` (in `/full` payload).
+- **Saved Views**: Test Cases filter bar (status/category/criticality/project) + column show/hide popover, auto-persisted per user via `GET/PUT /api/views/{page}` (saved_views collection); restored across sessions/devices; unknown sentinel values normalized on load.
+- **Executive Summary** (`/executive`): KPI cards (Bassett accuracy vs benchmark avg, pass rate, wins/losses, open critical, competitive edge), auto-generated takeaway bullets, quarterly accuracy trend line chart (Bassett vs ChatGPT vs Claude), top failure modes, category performance. `GET /api/analytics/executive`.
+- **Sidebar regroup** (user-provided reference image): sections OVERVIEW / DATA / EVALUATION / OUTPUT / SYSTEM with orange live count badges (projects, tests, open findings, approved demos) — Bassett navy branding preserved.
+- Test suites: /app/backend/tests/test_iter3_features.py (14), test_new_features.py (20), backend_test.py (25).
+
 ## Backlog / Remaining (P1/P2)
 - P1: User pastes Bassett API key in Admin → Integrations to activate Bassett live runs (only remaining step for feature 5).
-- P1: Attachments/file upload, claim-level QA & source-by-source citation verification, saved views & persistent filters.
-- P2: Calendar, in-app notifications (+ future Slack/email), test variants, peer-review/double-review & disagreement tracking, Executive Summary view, AI-assisted preliminary scoring, bulk import from existing Lovable app.
+- P1: Attachments/file upload, saved views for other list pages (findings, municipalities).
+- P2: Calendar, in-app notifications (+ future Slack/email), test variants, peer-review/double-review & disagreement tracking, bulk import from existing Lovable app, Test Coverage + Competitive Insights pages (from user's sidebar reference image).
 
 ## Next Tasks
 See Next Action Items in finish summary.

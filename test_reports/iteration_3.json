@@ -1,0 +1,47 @@
+{
+  "summary": "Iteration 3 verified 4 new features + sidebar regroup. Backend: 14/14 pytest cases pass (prescore, claims idempotency + CRUD + role gate, saved views per-user, executive analytics). Frontend: all 5 targeted UI flows pass (grouped sidebar with count badges, Executive Summary page, Test Cases filter bar + saved view persistence across reload, Claim QA tab verdict flow, AI Pre-Score button present in Evaluate modal, ai-assist-model-input in Admin Integrations). AI feature 'AI Pre-Score' verified with 1 real gpt-5.4 call: 12 valid dimension scores, final_result 'Pass with Minor Issues', 400+ char rationale citing specific gold-standard discrepancies. Claim extraction reuses existing 4 seed claims — idempotency confirmed (POST /extract-claims twice returns same 4 without new LLM call).",
+  "ai_features_verdicts": [
+    "AI Pre-Score (POST /api/testcases/{id}/prescore) via EMERGENT_LLM_KEY gpt-5.4 — pass — evidence: real LLM call returned all 12 dimension keys with numeric 0-10 scores (accuracy:10, current_code:10, interpretation:9, calculation:null, context:10, missing_info:8, followup:null, citation_accuracy:10, source_quality:10, guidance:8, completeness:9, usefulness:9), final_result='Pass with Minor Issues' (valid pass_results member), rationale=428 chars citing 'ground-floor retail is permitted as-of-right in C5-3 under Use Group 6 with a correct citation to NYC ZR §32-00' and flagging unsupported 'Special Midtown District provisions' addition. Cmd: pytest tests/test_iter3_features.py::TestAIPreScoring::test_prescore_success_with_gold_and_bassett -s -v -n 0 — skill: ai-testing-llm",
+    "AI Claim Extraction (POST /api/responses/{id}/extract-claims) via EMERGENT_LLM_KEY gpt-5.4 — pass (idempotency verified without new LLM call) — evidence: 4 seed Bassett claims exist for NYC C5-3 response; two consecutive POSTs return identical list of 4, DB count unchanged (4→4→4); viewer role gets 403. Reused existing claims per problem statement to preserve credits.",
+    "Emergent Google Auth — not-in-scope-this-iteration — evidence: unchanged from iteration 2 (invalid session_id → 401 still verified there)."
+  ],
+  "skills_loaded": ["ai-testing-core", "ai-testing-llm"],
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "PUT /api/views/{page}", "issue": "No schema validation on state payload — a client (like our backend regression test) sending sentinel '*' instead of the frontend's '__all' can quietly corrupt a user's saved view so the UI shows 0 rows until they hit Clear. Consider validating known keys/values or scoping accepted values, OR having the frontend gracefully normalize legacy sentinels on load."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iter3_features.py",
+    "/app/test_reports/pytest/iter3_results.xml"
+  ],
+  "action_items": [
+    "OPTIONAL: harden PUT /api/views to validate/normalize filter sentinels so a bad state cannot silently blank out a user's list. Fully non-blocking — all functionality works when the frontend is the only writer."
+  ],
+  "critical_code_review_comments": [
+    "AI Pre-Score endpoint correctly gates on gold standard existence (400 with clear message) and viewer role (403), clamps scores to 0-10, falls back final_result to 'Needs Improvement' if LLM returns invalid value — solid defensive pattern.",
+    "extract-claims idempotency is correct (returns existing without LLM call) — but note the check is 'any claim exists for response_id', so if reviewer explicitly deletes ALL claims to force a re-extract, it will trigger a new LLM call. That is likely the intended behavior; worth documenting on the button tooltip if the team wants explicit re-run semantics.",
+    "Saved views are per-user (user_id + page unique key) with $upsert — clean and correct. No user data cross-contamination observed.",
+    "Executive analytics endpoint returns well-shaped payload; trend bucketing by quarter is straightforward and works with only 1 quarter of data (renders as dots only in Recharts LineChart, expected behavior).",
+    "Layout SECTIONS grouping is a nice UX upgrade; count badges from /dashboard/stats keys are all resolved correctly (active_projects/total_tests/open_findings/demo_approved)."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iter3_features.py (NEW - 14 tests covering the 4 new features)"
+  ],
+  "success_rate": {
+    "backend": "100% (14/14 pytest on iter3 suite; iteration 1 & 2 regression suites remain green from prior runs)",
+    "frontend": "100% — 5 targeted UI flows passed (sidebar, executive, filter/saved-view persistence + cleanup, Claim QA verdict, Pre-Score modal, ai-assist-model-input)"
+  },
+  "test_credentials": "admin@zoneomics.com / Bassett2026! (used); viewer@zoneomics.com / Password1! (403 checks); tester@zoneomics.com / Password1! (per-user isolation).",
+  "seed_data_creation": "None persistent. Consumed exactly 1 real gpt-5.4 pre-score call (max budget). Reused existing 4 Bassett claims for NYC C5-3 as instructed — no new LLM calls for claim extraction. One claim was temporarily deleted and restored via POST /api/claims to preserve seed count. Admin saved-view state left cleaned via UI Clear button (rows=10, all cols visible, no filters).",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "All 4 iter3 features + sidebar regroup are green. Suite lives at /app/backend/tests/test_iter3_features.py (14 tests, ~7s). Prior iter1+iter2 tests still at /app/backend/tests/backend_test.py + test_new_features.py. NOTE: PUT /api/views/{page} has no state schema — if you PUT non-standard filter sentinels (e.g., '*' instead of the frontend's '__all'), the frontend will show 0 rows until Clear is clicked. Safe pattern: mimic frontend DEFAULT_VIEW when seeding views. Executive endpoint expected values may drift as seed evolves — tests use ranges (bassett_avg 6.5-8.5, pass_rate 70-90).",
+  "rca of the issue": "No blocking bugs. One minor observation with root cause identified: sending sentinel '*' via PUT /api/views leaves the frontend in a 0-row state because the frontend's filter compares against literal '__all'. Reproduction: PUT /api/views/testcases with {state:{filters:{status:'*'}}} then reload UI → 0 rows visible until Clear. Mitigation: either normalize on the frontend (treat any unknown value as ALL) or validate on the backend. Not caused by product code — caused by a test writing an incompatible saved view; cleaned up via UI."
+}

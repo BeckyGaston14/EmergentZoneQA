@@ -143,7 +143,11 @@ export default function Admin() {
                 <Label className="text-xs font-semibold text-muted-foreground">Claude model</Label>
                 <Input data-testid="claude-model-input" value={cfgInteg.claude_model || ""} onChange={(e) => setInteg({ ...cfgInteg, claude_model: e.target.value })} placeholder="claude-sonnet-4-6" />
               </div>
-              <p className="text-xs text-muted-foreground">ChatGPT & Claude live runs are billed to your Emergent Universal Key balance.</p>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold text-muted-foreground">AI assist model (pre-scoring & claim extraction)</Label>
+                <Input data-testid="ai-assist-model-input" value={cfgInteg.ai_assist_model || ""} onChange={(e) => setInteg({ ...cfgInteg, ai_assist_model: e.target.value })} placeholder="gpt-5.4" />
+              </div>
+              <p className="text-xs text-muted-foreground">ChatGPT & Claude live runs and AI assist are billed to your Emergent Universal Key balance.</p>
             </div>
           </div>
           <div className="mt-4">

@@ -6,12 +6,13 @@ import { useConfig } from "../lib/hooks";
 import { useAuth } from "../lib/auth";
 import { CritBadge, ResultBadge, ScorePill } from "../components/shared";
 import { AnnotatedResponse } from "../components/AnnotatedResponse";
+import { ClaimsPanel } from "../components/ClaimsPanel";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Textarea } from "../components/ui/textarea";
 import { FormModal, Field, ListSelect } from "../components/forms";
-import { ArrowLeft, Plus, Flag, Columns3, Star, Zap, Play, Loader2 } from "lucide-react";
+import { ArrowLeft, Plus, Flag, Columns3, Star, Zap, Play, Loader2, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 import { RESULT_COLORS } from "../lib/api";
 
@@ -42,7 +43,7 @@ export default function TestCaseDetail() {
   const canWrite = user && user.role !== "viewer";
 
   if (isLoading || !data) return <div className="text-muted-foreground">Loading test case…</div>;
-  const { testcase: tc, responses, gold_standard, evaluations, findings, retests, activities, evidence, project, municipality, property, annotations = [] } = data;
+  const { testcase: tc, responses, gold_standard, evaluations, findings, retests, activities, evidence, project, municipality, property, annotations = [], claims = [] } = data;
   const evalFor = (m) => evaluations.filter((e) => e.model === m).slice(-1)[0];
   const respFor = (m) => responses.filter((r) => r.model === m).sort((a, b) => a.turn - b.turn);
 
@@ -95,8 +96,8 @@ export default function TestCaseDetail() {
 
       <Tabs defaultValue="overview">
         <TabsList className="flex-wrap h-auto">
-          {["overview", "responses", "gold", "evidence", "evaluation", "findings", "retests", "activity"].map((t) => (
-            <TabsTrigger key={t} value={t} data-testid={`tab-${t}`} className="capitalize">{t === "gold" ? "Gold Standard" : t}</TabsTrigger>
+          {["overview", "responses", "claims", "gold", "evidence", "evaluation", "findings", "retests", "activity"].map((t) => (
+            <TabsTrigger key={t} value={t} data-testid={`tab-${t}`} className="capitalize">{t === "gold" ? "Gold Standard" : t === "claims" ? "Claim QA" : t}</TabsTrigger>
           ))}
         </TabsList>
 
@@ -167,6 +168,10 @@ export default function TestCaseDetail() {
               </div>
             ))}
           </div>
+        </TabsContent>
+
+        <TabsContent value="claims">
+          <ClaimsPanel responses={responses} claims={claims} canWrite={canWrite} onRefresh={refresh} />
         </TabsContent>
 
         <TabsContent value="gold">
@@ -295,7 +300,18 @@ function ResponseModal({ data, setData, tcId, prompts, onDone }) {
 }
 
 function EvalModal({ data, setData, config, onDone }) {
+  const [drafting, setDrafting] = useState(false);
   const set = (k, v) => setData({ ...data, scores: { ...data.scores, [k]: v } });
+  const prescore = async () => {
+    setDrafting(true);
+    try {
+      const { data: d } = await api.post(`/testcases/${data.testcase_id}/prescore`, { model: data.model });
+      setData({ ...data, scores: d.scores, final_result: d.final_result, notes: d.rationale, ai_prescored: true });
+      toast.success("AI draft ready — review and adjust before saving");
+    } catch (e) {
+      toast.error(formatApiErrorDetail(e.response?.data?.detail) || "AI pre-score failed");
+    } finally { setDrafting(false); }
+  };
   const save = async () => {
     const vals = Object.values(data.scores).filter((v) => v != null);
     const overall = vals.length ? Math.round((vals.reduce((a, b) => a + Number(b), 0) / vals.length) * 10) / 10 : null;
@@ -305,6 +321,17 @@ function EvalModal({ data, setData, config, onDone }) {
   };
   return (
     <FormModal open onOpenChange={() => setData(null)} title={`Evaluate — ${data.model}`} onSubmit={save} wide>
+      <div className="flex items-center justify-between gap-3 bg-[var(--paper)] border rounded-lg px-3 py-2">
+        <div className="text-xs text-muted-foreground">
+          {data.ai_prescored
+            ? <span className="text-[var(--orange)] font-semibold">AI draft loaded — confirm or adjust each score before saving.</span>
+            : "Let AI draft scores against the Gold Standard, then confirm or adjust."}
+        </div>
+        <Button type="button" size="sm" variant="outline" disabled={drafting} onClick={prescore} data-testid="ai-prescore-btn">
+          {drafting ? <Loader2 size={14} className="mr-1 animate-spin" /> : <Sparkles size={14} className="mr-1" />}
+          {drafting ? "Drafting…" : "AI Pre-Score"}
+        </Button>
+      </div>
       <div className="grid grid-cols-3 gap-3">
         {DIMS.map(([k, label]) => (
           <Field key={k} label={label}>

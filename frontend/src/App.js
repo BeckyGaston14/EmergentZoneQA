@@ -14,6 +14,7 @@ import Comparison from "@/pages/Comparison";
 import Findings from "@/pages/Findings";
 import Regression from "@/pages/Regression";
 import ReleaseReadiness from "@/pages/ReleaseReadiness";
+import Executive from "@/pages/Executive";
 import Demos from "@/pages/Demos";
 import Reports from "@/pages/Reports";
 import Admin from "@/pages/Admin";
@@ -45,6 +46,7 @@ function AppRouter() {
       <Route path="/findings" element={<Protected><Findings /></Protected>} />
       <Route path="/regression" element={<Protected><Regression /></Protected>} />
       <Route path="/release" element={<Protected><ReleaseReadiness /></Protected>} />
+      <Route path="/executive" element={<Protected><Executive /></Protected>} />
       <Route path="/evidence" element={<Protected><Evidence /></Protected>} />
       <Route path="/demos" element={<Protected><Demos /></Protected>} />
       <Route path="/reports" element={<Protected><Reports /></Protected>} />
