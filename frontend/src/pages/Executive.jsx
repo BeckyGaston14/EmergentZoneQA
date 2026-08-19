@@ -1,13 +1,40 @@
+import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { PageHeader, StatCard } from "../components/shared";
-import { Target, Percent, Trophy, AlertTriangle, TrendingUp } from "lucide-react";
+import { Button } from "../components/ui/button";
+import { Target, Percent, Trophy, AlertTriangle, TrendingUp, FileDown, Loader2 } from "lucide-react";
 import { LineChart, Line, BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Legend, Cell, CartesianGrid } from "recharts";
+import jsPDF from "jspdf";
+import html2canvas from "html2canvas";
+import { toast } from "sonner";
 
 const MODEL_COLORS = { Bassett: "#f47b20", ChatGPT: "#10a37f", Claude: "#a855f7" };
 
 export default function Executive() {
   const { data: d } = useQuery({ queryKey: ["executive"], queryFn: async () => (await api.get("/analytics/executive")).data });
+  const reportRef = useRef(null);
+  const [exporting, setExporting] = useState(false);
+
+  const downloadPdf = async () => {
+    setExporting(true);
+    try {
+      const canvas = await html2canvas(reportRef.current, { scale: 1.5, backgroundColor: "#faf9f7", useCORS: true });
+      const img = canvas.toDataURL("image/jpeg", 0.85);
+      const pdf = new jsPDF("p", "mm", "a4");
+      const pw = 210, ph = 297;
+      const h = (canvas.height * pw) / canvas.width;
+      let pos = 0;
+      pdf.addImage(img, "JPEG", 0, pos, pw, h);
+      let remaining = h - ph;
+      while (remaining > 0) { pos -= ph; pdf.addPage(); pdf.addImage(img, "JPEG", 0, pos, pw, h); remaining -= ph; }
+      pdf.save(`Bassett-Executive-Summary-${new Date().toISOString().slice(0, 10)}.pdf`);
+      toast.success("PDF downloaded — ready to share");
+    } catch (e) {
+      toast.error("PDF export failed — try again");
+    } finally { setExporting(false); }
+  };
+
   if (!d) return <div className="text-muted-foreground">Loading executive summary…</div>;
   const { kpis: k, trend, failure_modes, categories } = d;
 
@@ -30,8 +57,13 @@ export default function Executive() {
   ].filter(Boolean);
 
   return (
-    <div>
-      <PageHeader title="Executive Summary" subtitle="One-page leadership view — Bassett accuracy trends versus ChatGPT and Claude." />
+    <div ref={reportRef}>
+      <PageHeader title="Executive Summary" subtitle={`One-page leadership view — Bassett accuracy trends versus ChatGPT and Claude. Generated ${new Date().toLocaleDateString()}.`}>
+        <Button data-html2canvas-ignore="true" data-testid="download-pdf-btn" onClick={downloadPdf} disabled={exporting} className="bg-[var(--navy)] hover:bg-[#232f73]">
+          {exporting ? <Loader2 size={15} className="mr-1 animate-spin" /> : <FileDown size={15} className="mr-1" />}
+          {exporting ? "Exporting…" : "Download PDF"}
+        </Button>
+      </PageHeader>
 
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3 mb-6">
         <StatCard label="Bassett Accuracy" value={k.bassett_avg} sub={`benchmarks avg ${k.benchmark_avg}`} accent="#f47b20" icon={Target} testid="exec-bassett-avg" />

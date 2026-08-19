@@ -15,6 +15,9 @@ import Findings from "@/pages/Findings";
 import Regression from "@/pages/Regression";
 import ReleaseReadiness from "@/pages/ReleaseReadiness";
 import Executive from "@/pages/Executive";
+import Coverage from "@/pages/Coverage";
+import Insights from "@/pages/Insights";
+import CalendarPage from "@/pages/CalendarPage";
 import Demos from "@/pages/Demos";
 import Reports from "@/pages/Reports";
 import Admin from "@/pages/Admin";
@@ -47,6 +50,9 @@ function AppRouter() {
       <Route path="/regression" element={<Protected><Regression /></Protected>} />
       <Route path="/release" element={<Protected><ReleaseReadiness /></Protected>} />
       <Route path="/executive" element={<Protected><Executive /></Protected>} />
+      <Route path="/coverage" element={<Protected><Coverage /></Protected>} />
+      <Route path="/insights" element={<Protected><Insights /></Protected>} />
+      <Route path="/calendar" element={<Protected><CalendarPage /></Protected>} />
       <Route path="/evidence" element={<Protected><Evidence /></Protected>} />
       <Route path="/demos" element={<Protected><Demos /></Protected>} />
       <Route path="/reports" element={<Protected><Reports /></Protected>} />

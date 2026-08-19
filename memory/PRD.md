@@ -48,10 +48,19 @@ Administrator, QA Manager, Tester, Developer/Product, Viewer (read-only).
 - **Sidebar regroup** (user-provided reference image): sections OVERVIEW / DATA / EVALUATION / OUTPUT / SYSTEM with orange live count badges (projects, tests, open findings, approved demos) — Bassett navy branding preserved.
 - Test suites: /app/backend/tests/test_iter3_features.py (14), test_new_features.py (20), backend_test.py (25).
 
+## Implemented (2026-02 session 2, batch 3) — tested 17/17 backend + all UI flows (iteration_4)
+- **Test Coverage** (`/coverage`): gap analysis — municipalities/categories/criticality levels with test + evaluated counts, red "NO TESTS" flags, gap summary KPIs. `GET /api/analytics/coverage`.
+- **Competitive Insights** (`/insights`): head-to-head W-L-T records vs ChatGPT & Claude, loss/win battle cards (score deltas, side-by-side eval notes, top-3 dimension gaps, linked "competitor advantage" findings), dimension averages chart. `GET /api/analytics/competitive`. Weakness banner renders only when Bassett trails on a dimension average.
+- **Testing Calendar** (`/calendar`): month grid aggregating project kickoffs/deadlines, version releases, regression runs (readonly) + user-schedulable events (calendar_events CRUD, viewer read-only); legend, Upcoming panel, click-day-to-schedule. `GET /api/calendar/all-events`. 2 seeded future events (Aug 21 regression, Sep 4 readiness review).
+- **PDF Reports**: Executive Summary "Download PDF" (client-side html2canvas scale 1.5 + jsPDF JPEG q0.85, multi-page A4, Bassett-Executive-Summary-YYYY-MM-DD.pdf).
+- Sidebar: Competitive Insights + Test Coverage under EVALUATION, Calendar under OUTPUT (matches user's reference image).
+- Cumulative backend regression: 76 pytest cases green (+ test_iter4_features.py 17).
+
+
 ## Backlog / Remaining (P1/P2)
 - P1: User pastes Bassett API key in Admin → Integrations to activate Bassett live runs (only remaining step for feature 5).
 - P1: Attachments/file upload, saved views for other list pages (findings, municipalities).
-- P2: Calendar, in-app notifications (+ future Slack/email), test variants, peer-review/double-review & disagreement tracking, bulk import from existing Lovable app, Test Coverage + Competitive Insights pages (from user's sidebar reference image).
+- P2: In-app notifications (+ future Slack/email), test variants, peer-review/double-review & disagreement tracking, bulk import from existing Lovable app.
 
 ## Next Tasks
 See Next Action Items in finish summary.

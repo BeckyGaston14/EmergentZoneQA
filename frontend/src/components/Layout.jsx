@@ -5,6 +5,7 @@ import { api } from "../lib/api";
 import {
   LayoutDashboard, FolderKanban, FlaskConical, Building2, MapPin, Columns3,
   Flag, RefreshCw, FileText, Star, BarChart3, Settings, LogOut, ShieldCheck, Search, Trophy, Rocket, Briefcase,
+  Swords, Grid3X3, CalendarDays,
 } from "lucide-react";
 import { Input } from "./ui/input";
 import { useState } from "react";
@@ -33,6 +34,8 @@ const SECTIONS = [
       { to: "/findings", label: "Findings", icon: Flag, count: "open_findings" },
       { to: "/regression", label: "Regression Testing", icon: RefreshCw },
       { to: "/evidence", label: "Ordinance Evidence", icon: FileText },
+      { to: "/insights", label: "Competitive Insights", icon: Swords },
+      { to: "/coverage", label: "Test Coverage", icon: Grid3X3 },
       { to: "/release", label: "Release Readiness", icon: Rocket },
     ],
   },
@@ -41,6 +44,7 @@ const SECTIONS = [
     items: [
       { to: "/demos", label: "Demo Library", icon: Star, count: "demo_approved" },
       { to: "/reports", label: "Reports", icon: BarChart3 },
+      { to: "/calendar", label: "Calendar", icon: CalendarDays },
       { to: "/executive", label: "Executive Summary", icon: Briefcase },
     ],
   },

@@ -1,0 +1,48 @@
+{
+  "summary": "Iteration 4 fully green — all 4 new features verified end-to-end. Backend: 17/17 new tests pass on /app/backend/tests/test_iter4_features.py (coverage gaps, competitive head-to-head, calendar aggregate + CRUD + viewer role gate, auth gating) and 59/59 prior regression suites remain green (backend_test.py + test_new_features.py + test_iter3_features.py). Frontend: sidebar shows Competitive Insights + Test Coverage under EVALUATION and Calendar under OUTPUT (all routes navigate); /coverage renders gap_count=6, 6 NO TESTS badges, 11 category rows, 4 municipality rows, 5 criticality rows, Add tests link works; /insights renders KPI cards (2 losses worst -3.5, 4 wins, ChatGPT 5-2-1, Claude 5-2-1), 2 loss cards with biggest-gap chips + linked findings, 4 win cards, dimension bar chart; /calendar shows month grid, prev/next nav works (verified May 2026 shows 3 seeded aggregated events: kickoff/release/regression run), Upcoming panel lists the 2 future custom events, Schedule Event modal opens & creates event which appears in grid & is deletable via hover X; /executive Download PDF button generates a real Bassett-Executive-Summary-2026-08-11.pdf (%PDF-1.3, 19.4 MB, full charts captured) with success toast.",
+  "ai_features_verdicts": [
+    "No AI/LLM calls in scope this iteration — all 4 new features are deterministic data aggregations + client-side PDF export. Verified with 0 real LLM spend."
+  ],
+  "skills_loaded": [],
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Executive Summary PDF export", "issues": ["Generated PDF is ~19 MB because html2canvas uses scale:2 which produces an oversized PNG bitmap. Non-blocking but email-unfriendly — dropping to scale:1.5 typically cuts size 4-6x while keeping charts readable. Consider adding image compression (pdf.addImage with 'JPEG'/quality) if leadership emails these."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iter4_features.py",
+    "/app/test_reports/pytest/iter4_results.xml"
+  ],
+  "action_items": [
+    "OPTIONAL: shrink Executive PDF file size (currently ~19 MB) by lowering html2canvas scale to 1.5 and/or using JPEG compression in jsPDF.addImage — not blocking, all functional requirements met.",
+    "OPTIONAL: The /insights weakness banner (data-testid=insights-weakness-banner) only renders when at least one dimension shows Bassett trailing benchmarks on average. Currently Bassett leads or ties every dimension so the banner is (correctly) hidden — worth a comment in the code or an empty-state message so future testers/PMs aren't confused when it disappears."
+  ],
+  "critical_code_review_comments": [
+    "analytics/coverage endpoint is clean and defensive — handles missing municipality_id, empty categories/criticality gracefully; summary math (gap_count = muni_gaps + cat_gaps + crit_gaps) matches expected 0+4+2=6.",
+    "analytics/competitive correctly picks the 'best benchmark' per test-case (max overall_score) rather than always comparing to a fixed model, so the loss card correctly attributes Sterling Heights to Claude and NYC Midtown to ChatGPT. dimension_gaps top-3 sorted by descending gap is exactly what the UI needs.",
+    "calendar/all-events readonly flag design is correct: aggregated project/release/regression items are readonly:true (users can't delete a project by deleting a calendar dot), calendar_events docs are readonly:false. Frontend correctly conditions the X-button (`!e.readonly && canWrite`).",
+    "calendar_events writes via the generic CRUD registered in COLLECTIONS — viewer 403 gate is enforced there (verified). No new endpoint code needed → nice reuse.",
+    "Executive PDF export is client-side only (html2canvas + jsPDF) — zero backend load, no auth token in the PDF payload, filename includes ISO date. The data-html2canvas-ignore=\"true\" on the Download button correctly prevents the button from appearing inside its own screenshot. Multi-page slicing loop (while remaining > 0) handles tall reports.",
+    "Coverage.jsx `CoverageBar` uses a color scale (red for 0, amber for <2, green otherwise) — matches the 'NO TESTS' red badge visually. Good UX.",
+    "Insights BattleCard reuses CritBadge and links out to /testcases/{id} and /findings?id={id} — great cross-navigation for reviewers investigating a loss."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iter4_features.py (NEW - 17 tests covering the 4 iter4 features)"
+  ],
+  "success_rate": {
+    "backend": "100% (17/17 iter4 tests; 59/59 regression tests from prior iterations still green)",
+    "frontend": "100% (sidebar links, /coverage, /insights, /calendar CRUD + navigation, /executive PDF download all pass)"
+  },
+  "test_credentials": "admin@zoneomics.com / Bassett2026! (primary); viewer@zoneomics.com / Password1! (role-gate check).",
+  "seed_data_creation": "None persistent. Created + deleted one TEST_iter4 calendar event (2026-08-25) during the frontend flow; verified no leftovers via GET /api/calendar_events. The 2 originally seeded custom events (Bassett v2.0 regression 2026-08-21, Q3 release readiness 2026-09-04) are intact.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "All 4 iter4 features are green. Suite at /app/backend/tests/test_iter4_features.py (17 tests, ~2.3s). Cumulative regression: 76 pytest cases pass (25 iter1 + 20 iter2/new_features + 14 iter3 + 17 iter4). For PDF regression testing use Playwright expect_download; check %PDF- magic bytes + size > 50KB. Container date is Aug 11, 2026 so today = 2026-08-11; the 2 seeded editable calendar events are Aug 21 and Sep 4 (both future → visible in Upcoming panel). Note: /insights weakness banner is conditionally rendered only when Bassett trails on any dim average — currently hidden (Bassett leads/ties all dims) which is expected.",
+  "rca of the issue": "No blocking issues. Only observation: 19MB PDF is bulky — root cause is html2canvas scale:2 + PNG (uncompressed). Root-cause-driven fix: reduce scale to 1.5 and switch to JPEG in pdf.addImage. Non-blocking."
+}

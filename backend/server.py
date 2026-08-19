@@ -182,6 +182,7 @@ COLLECTIONS = {
     "comments": "comments",
     "annotations": "annotations",
     "claims": "claims",
+    "calendar_events": "calendar_events",
     "activities": "activities",
     "config": "config",
 }
@@ -871,6 +872,157 @@ async def analytics_executive(user=Depends(get_current_user)):
                      "wins": wins, "losses": losses, "open_critical": open_critical,
                      "total_evaluated": passed + failed, "total_findings": len(findings)},
             "trend": trend, "failure_modes": failure_modes, "categories": categories}
+
+# ---------- Test Coverage ----------
+@api.get("/analytics/coverage")
+async def analytics_coverage(user=Depends(get_current_user)):
+    tcs = await crud_list("testcases")
+    munis = await crud_list("municipalities")
+    cfg = await db.config.find_one({"id": "global"}, {"_id": 0}) or {}
+    evals = await crud_list("evaluations", {"model": "Bassett"})
+    evaluated_tc = {e["testcase_id"] for e in evals}
+
+    by_muni = {}
+    for t in tcs:
+        by_muni.setdefault(t.get("municipality_id") or "", []).append(t)
+    municipalities = []
+    for m in munis:
+        mt = by_muni.get(m["id"], [])
+        municipalities.append({"id": m["id"], "name": m["name"], "state": m.get("state", ""),
+                               "tests": len(mt), "evaluated": len([t for t in mt if t["id"] in evaluated_tc])})
+    municipalities.sort(key=lambda x: x["tests"])
+
+    categories = []
+    for c in cfg.get("categories", []):
+        ct = [t for t in tcs if t.get("category") == c]
+        categories.append({"category": c, "tests": len(ct),
+                           "evaluated": len([t for t in ct if t["id"] in evaluated_tc])})
+    categories.sort(key=lambda x: x["tests"])
+
+    crit_labels = cfg.get("criticality", {})
+    criticality = []
+    for lvl in range(1, 6):
+        ct = [t for t in tcs if t.get("criticality") == lvl]
+        criticality.append({"level": lvl, "label": crit_labels.get(str(lvl), str(lvl)), "tests": len(ct),
+                            "evaluated": len([t for t in ct if t["id"] in evaluated_tc])})
+
+    muni_gaps = [m for m in municipalities if m["tests"] == 0]
+    cat_gaps = [c for c in categories if c["tests"] == 0]
+    crit_gaps = [c for c in criticality if c["tests"] == 0]
+    return {"municipalities": municipalities, "categories": categories, "criticality": criticality,
+            "summary": {"total_tests": len(tcs), "evaluated_tests": len(evaluated_tc & {t["id"] for t in tcs}),
+                        "munis_covered": len(munis) - len(muni_gaps), "munis_total": len(munis),
+                        "categories_covered": len(categories) - len(cat_gaps), "categories_total": len(categories),
+                        "crit_covered": 5 - len(crit_gaps), "gap_count": len(muni_gaps) + len(cat_gaps) + len(crit_gaps)}}
+
+# ---------- Competitive Insights ----------
+@api.get("/analytics/competitive")
+async def analytics_competitive(user=Depends(get_current_user)):
+    evals = await crud_list("evaluations")
+    tcs = {t["id"]: t for t in await crud_list("testcases")}
+    findings = await crud_list("findings")
+    dims = [d["key"] for d in ((await db.config.find_one({"id": "global"}, {"_id": 0}) or {}).get("eval_dimensions", []))]
+
+    # latest eval per (testcase, model)
+    latest = {}
+    for e in sorted(evals, key=lambda x: x.get("created_at", "")):
+        latest[(e["testcase_id"], e.get("model"))] = e
+    by_tc = {}
+    for (tid, m), e in latest.items():
+        if e.get("overall_score") is not None:
+            by_tc.setdefault(tid, {})[m] = e
+
+    losses, wins = [], []
+    records = {"ChatGPT": {"wins": 0, "losses": 0, "ties": 0}, "Claude": {"wins": 0, "losses": 0, "ties": 0}}
+    for tid, models in by_tc.items():
+        b = models.get("Bassett")
+        if not b:
+            continue
+        bs = b["overall_score"]
+        for bench in ("ChatGPT", "Claude"):
+            o = models.get(bench)
+            if not o:
+                continue
+            if o["overall_score"] > bs + 0.5:
+                records[bench]["losses"] += 1
+            elif o["overall_score"] < bs - 0.5:
+                records[bench]["wins"] += 1
+            else:
+                records[bench]["ties"] += 1
+        others = {m: models[m] for m in models if m != "Bassett"}
+        if not others:
+            continue
+        best_m = max(others, key=lambda m: others[m]["overall_score"])
+        best = others[best_m]
+        tc = tcs.get(tid, {})
+        reason_findings = [f for f in findings if f.get("testcase_id") == tid and
+                           f.get("finding_type") in ("competitor advantage", "Bassett advantage")]
+        entry = {"testcase_id": tid, "name": tc.get("name", "?"), "category": tc.get("category", ""),
+                 "criticality": tc.get("criticality"), "bassett_score": bs,
+                 "benchmark_model": best_m, "benchmark_score": best["overall_score"],
+                 "delta": round(best["overall_score"] - bs, 1),
+                 "bassett_notes": b.get("notes", ""), "benchmark_notes": best.get("notes", ""),
+                 "bassett_result": b.get("final_result"),
+                 "reasons": [{"id": f["id"], "title": f.get("title"), "type": f.get("finding_type")} for f in reason_findings],
+                 # weakest Bassett dimensions vs the winning benchmark
+                 "dimension_gaps": sorted([
+                     {"dim": d, "bassett": b.get("scores", {}).get(d), "benchmark": best.get("scores", {}).get(d),
+                      "gap": round((best.get("scores", {}).get(d) or 0) - (b.get("scores", {}).get(d) or 0), 1)}
+                     for d in dims
+                     if b.get("scores", {}).get(d) is not None and best.get("scores", {}).get(d) is not None
+                 ], key=lambda x: -x["gap"])[:3]}
+        if best["overall_score"] > bs + 0.5:
+            losses.append(entry)
+        elif bs > best["overall_score"] + 0.5:
+            wins.append(entry)
+    losses.sort(key=lambda x: -x["delta"])
+    wins.sort(key=lambda x: x["delta"])
+
+    # dimension averages Bassett vs benchmarks
+    def dim_avgs(model_filter):
+        out = {}
+        for d in dims:
+            vals = [e["scores"][d] for e in evals
+                    if model_filter(e.get("model")) and e.get("scores", {}).get(d) is not None]
+            out[d] = round(sum(vals) / len(vals), 1) if vals else None
+        return out
+    bassett_dims = dim_avgs(lambda m: m == "Bassett")
+    bench_dims = dim_avgs(lambda m: m in ("ChatGPT", "Claude"))
+    dimension_comparison = [{"dim": d, "bassett": bassett_dims[d], "benchmark": bench_dims[d],
+                             "gap": round((bassett_dims[d] or 0) - (bench_dims[d] or 0), 1)}
+                            for d in dims if bassett_dims[d] is not None and bench_dims[d] is not None]
+
+    return {"records": records, "losses": losses, "wins": wins,
+            "dimension_comparison": dimension_comparison,
+            "summary": {"total_compared": len(by_tc), "losses": len(losses), "wins": len(wins),
+                        "worst_gap": losses[0]["delta"] if losses else 0}}
+
+# ---------- Calendar ----------
+@api.get("/calendar/all-events")
+async def calendar_all_events(user=Depends(get_current_user)):
+    events = []
+    for p in await crud_list("projects"):
+        if p.get("start_date"):
+            events.append({"id": f"proj-start-{p['id']}", "date": p["start_date"], "type": "project_start",
+                           "label": f"{p['name']} — kickoff", "detail": p.get("status", ""), "readonly": True})
+        if p.get("end_date") or p.get("due_date"):
+            events.append({"id": f"proj-due-{p['id']}", "date": p.get("end_date") or p.get("due_date"),
+                           "type": "deadline", "label": f"{p['name']} — deadline", "detail": p.get("status", ""), "readonly": True})
+    for v in await crud_list("versions"):
+        if v.get("release_date"):
+            events.append({"id": f"rel-{v['id']}", "date": v["release_date"], "type": "release",
+                           "label": f"{v['name']} release", "detail": v.get("environment", ""), "readonly": True})
+    for r in await crud_list("regression_runs"):
+        if r.get("run_date"):
+            events.append({"id": f"reg-{r['id']}", "date": r["run_date"], "type": "regression",
+                           "label": f"Regression run · {r.get('bassett_version', '')}",
+                           "detail": f"{r.get('passed', 0)} passed / {r.get('failed', 0)} failed", "readonly": True})
+    for c in await crud_list("calendar_events"):
+        events.append({"id": c["id"], "date": c.get("date", ""), "type": c.get("event_type", "milestone"),
+                       "label": c.get("title", ""), "detail": c.get("notes", ""), "readonly": False})
+    events = [e for e in events if e.get("date")]
+    events.sort(key=lambda e: e["date"])
+    return events
 
 # ---------- Seed ----------
 @api.post("/seed")
