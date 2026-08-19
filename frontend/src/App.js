@@ -10,6 +10,7 @@ import Dashboard from "@/pages/Dashboard";
 import Performance from "@/pages/Performance";
 import TestCases from "@/pages/TestCases";
 import TestCaseDetail from "@/pages/TestCaseDetail";
+import VariantComparison from "@/pages/VariantComparison";
 import Comparison from "@/pages/Comparison";
 import Findings from "@/pages/Findings";
 import Regression from "@/pages/Regression";
@@ -43,6 +44,7 @@ function AppRouter() {
       <Route path="/projects" element={<Protected><Projects /></Protected>} />
       <Route path="/testcases" element={<Protected><TestCases /></Protected>} />
       <Route path="/testcases/:id" element={<Protected><TestCaseDetail /></Protected>} />
+      <Route path="/testcases/:id/variants" element={<Protected><VariantComparison /></Protected>} />
       <Route path="/municipalities" element={<Protected><Municipalities /></Protected>} />
       <Route path="/properties" element={<Protected><Properties /></Protected>} />
       <Route path="/comparison" element={<Protected><Comparison /></Protected>} />

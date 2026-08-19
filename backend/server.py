@@ -1147,6 +1147,37 @@ async def clone_testcase(id: str, body: Dict[str, Any], user=Depends(require_wri
     await log_activity("testcases", id, "variant created", user, doc["name"])
     return doc
 
+@api.get("/testcases/{id}/variant-comparison")
+async def variant_comparison(id: str, user=Depends(get_current_user)):
+    tc = await crud_get("testcases", id)
+    root_id = tc.get("variant_of") or id
+    root = await db.testcases.find_one({"id": root_id}, {"_id": 0}) or tc
+    variants = await db.testcases.find({"variant_of": root_id}, {"_id": 0}).to_list(50)
+    family = [root] + sorted(variants, key=lambda v: v.get("created_at", ""))
+    ids = [t["id"] for t in family]
+    evals = await crud_list("evaluations", {"model": "Bassett", "testcase_id": {"$in": ids}})
+    latest = {}
+    for e in sorted(evals, key=lambda x: x.get("created_at", "")):
+        latest[e["testcase_id"]] = e
+    resps = await db.responses.find({"model": "Bassett", "testcase_id": {"$in": ids}}, {"_id": 0}).to_list(500)
+    resp_by_tc = {}
+    for r in sorted(resps, key=lambda x: (x.get("turn", 1), x.get("created_at", ""))):
+        resp_by_tc.setdefault(r["testcase_id"], []).append(r)
+    items = []
+    for t in family:
+        e = latest.get(t["id"])
+        items.append({"testcase": {k: t.get(k) for k in ("id", "name", "status", "prompts", "criticality", "variant_of")},
+                      "evaluation": {"overall_score": e.get("overall_score"), "final_result": e.get("final_result"),
+                                     "notes": e.get("notes", "")} if e else None,
+                      "responses": [{"turn": r.get("turn", 1), "response": r.get("response", ""),
+                                     "citations": r.get("citations", "")} for r in resp_by_tc.get(t["id"], [])]})
+    scored = [i for i in items if i["evaluation"] and i["evaluation"]["overall_score"] is not None]
+    best_id = max(scored, key=lambda i: i["evaluation"]["overall_score"])["testcase"]["id"] if len(scored) > 1 else None
+    worst_id = min(scored, key=lambda i: i["evaluation"]["overall_score"])["testcase"]["id"] if len(scored) > 1 else None
+    if best_id == worst_id:
+        best_id = worst_id = None
+    return {"root_id": root_id, "items": items, "best_id": best_id, "worst_id": worst_id}
+
 # ---------- Seed ----------
 @api.post("/seed")
 async def seed(user=Depends(get_current_user)):

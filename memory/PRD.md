@@ -62,6 +62,8 @@ Administrator, QA Manager, Tester, Developer/Product, Viewer (read-only).
 
 ## Implemented (2026-02 session 2, batch 5) — self-tested (curl round-trip + UI E2E screenshot)
 - **Test Variants**: `POST /api/testcases/{id}/clone` copies project/muni/property/category/criticality/expected behaviors (+ Gold Standard as Draft), accepts overrides (name, prompts, scenario, purpose), sets `variant_of` lineage, status Draft, fresh responses/evals. UI: "Clone Variant" button on test case detail → modal to tweak name/scenario/prompt sequence → navigates to new variant. Lineage chips: "Variant of: <parent>" (links back) + variant count on parent; Variants card in Overview tab. One demo variant kept: "NYC C5-3 retail permitted use (Variant)".
+- **Variant Comparison** (`/testcases/{id}/variants`): side-by-side family view (Original + variants) showing phrasing, Bassett response, score & result per column; auto "Best phrasing" (green ring) vs "Trips Bassett" (red ring) verdict when ≥2 scored. `GET /api/testcases/{id}/variant-comparison` (resolves family from any member). Entry points: "Compare N variants →" chip on parent, "Compare family →" link on variants, link in Variants card. Demo variant seeded with Bassett Fail response/eval (4.2) vs original Pass (8.7).
+
 
 
 

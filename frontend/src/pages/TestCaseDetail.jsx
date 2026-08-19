@@ -89,14 +89,17 @@ export default function TestCaseDetail() {
           <div className="flex items-center gap-2 mb-1 flex-wrap">
             <CritBadge value={tc.criticality} /><span className="text-xs text-muted-foreground">{tc.test_type} · Difficulty {tc.difficulty}</span>
             {parent && (
-              <Link to={`/testcases/${parent.id}`} className="text-xs font-semibold bg-indigo-50 border border-indigo-200 text-indigo-700 rounded-full px-2 py-0.5 flex items-center gap-1 hover:bg-indigo-100" data-testid="variant-parent-chip">
-                <GitBranch size={11} /> Variant of: {parent.name}
-              </Link>
+              <>
+                <Link to={`/testcases/${parent.id}`} className="text-xs font-semibold bg-indigo-50 border border-indigo-200 text-indigo-700 rounded-full px-2 py-0.5 flex items-center gap-1 hover:bg-indigo-100" data-testid="variant-parent-chip">
+                  <GitBranch size={11} /> Variant of: {parent.name}
+                </Link>
+                <Link to={`/testcases/${id}/variants`} className="text-xs font-semibold text-[var(--orange)] hover:underline" data-testid="compare-family-link">Compare family →</Link>
+              </>
             )}
             {variants.length > 0 && (
-              <span className="text-xs font-semibold bg-indigo-50 border border-indigo-200 text-indigo-700 rounded-full px-2 py-0.5 flex items-center gap-1" data-testid="variant-count-chip">
-                <GitBranch size={11} /> {variants.length} variant{variants.length > 1 ? "s" : ""}
-              </span>
+              <Link to={`/testcases/${id}/variants`} className="text-xs font-semibold bg-indigo-50 border border-indigo-200 text-indigo-700 rounded-full px-2 py-0.5 flex items-center gap-1 hover:bg-indigo-100" data-testid="variant-count-chip">
+                <GitBranch size={11} /> Compare {variants.length} variant{variants.length > 1 ? "s" : ""} →
+              </Link>
             )}
           </div>
           <h1 className="text-2xl font-bold font-display text-[var(--navy)]">{tc.name}</h1>
@@ -139,7 +142,9 @@ export default function TestCaseDetail() {
           </div>
           {variants.length > 0 && (
             <div className="bg-card border rounded-xl p-5" data-testid="variants-card">
-              <h3 className="font-semibold font-display text-[var(--navy)] mb-3 flex items-center gap-2"><GitBranch size={15} /> Variants of this test ({variants.length})</h3>
+              <h3 className="font-semibold font-display text-[var(--navy)] mb-3 flex items-center gap-2"><GitBranch size={15} /> Variants of this test ({variants.length})
+                <Link to={`/testcases/${id}/variants`} className="text-xs font-semibold text-[var(--orange)] hover:underline ml-auto">Compare side by side →</Link>
+              </h3>
               <div className="space-y-1.5">
                 {variants.map((v) => (
                   <Link key={v.id} to={`/testcases/${v.id}`} className="flex items-center justify-between py-1.5 px-2 rounded-lg hover:bg-[var(--paper)] text-sm">
