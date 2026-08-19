@@ -13,7 +13,7 @@ import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Textarea } from "../components/ui/textarea";
 import { FormModal, Field, ListSelect } from "../components/forms";
-import { ArrowLeft, Plus, Flag, Columns3, Star, Zap, Play, Loader2, Sparkles } from "lucide-react";
+import { ArrowLeft, Plus, Flag, Columns3, Star, Zap, Play, Loader2, Sparkles, CopyPlus, GitBranch, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { RESULT_COLORS } from "../lib/api";
 
@@ -39,12 +39,13 @@ export default function TestCaseDetail() {
   const [findModal, setFindModal] = useState(false);
   const [goldModal, setGoldModal] = useState(false);
   const [annotModal, setAnnotModal] = useState(null);
+  const [variantModal, setVariantModal] = useState(false);
   const [running, setRunning] = useState(false);
 
   const canWrite = user && user.role !== "viewer";
 
   if (isLoading || !data) return <div className="text-muted-foreground">Loading test case…</div>;
-  const { testcase: tc, responses, gold_standard, evaluations, findings, retests, activities, evidence, project, municipality, property, annotations = [], claims = [] } = data;
+  const { testcase: tc, responses, gold_standard, evaluations, findings, retests, activities, evidence, project, municipality, property, annotations = [], claims = [], variants = [], parent = null } = data;
   const evalFor = (m) => evaluations.filter((e) => e.model === m).slice(-1)[0];
   const respFor = (m) => responses.filter((r) => r.model === m).sort((a, b) => a.turn - b.turn);
 
@@ -85,11 +86,24 @@ export default function TestCaseDetail() {
       <button onClick={() => nav("/testcases")} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-[var(--navy)] mb-3"><ArrowLeft size={15} /> Test Cases</button>
       <div className="flex items-start justify-between mb-5 flex-wrap gap-3">
         <div>
-          <div className="flex items-center gap-2 mb-1"><CritBadge value={tc.criticality} /><span className="text-xs text-muted-foreground">{tc.test_type} · Difficulty {tc.difficulty}</span></div>
+          <div className="flex items-center gap-2 mb-1 flex-wrap">
+            <CritBadge value={tc.criticality} /><span className="text-xs text-muted-foreground">{tc.test_type} · Difficulty {tc.difficulty}</span>
+            {parent && (
+              <Link to={`/testcases/${parent.id}`} className="text-xs font-semibold bg-indigo-50 border border-indigo-200 text-indigo-700 rounded-full px-2 py-0.5 flex items-center gap-1 hover:bg-indigo-100" data-testid="variant-parent-chip">
+                <GitBranch size={11} /> Variant of: {parent.name}
+              </Link>
+            )}
+            {variants.length > 0 && (
+              <span className="text-xs font-semibold bg-indigo-50 border border-indigo-200 text-indigo-700 rounded-full px-2 py-0.5 flex items-center gap-1" data-testid="variant-count-chip">
+                <GitBranch size={11} /> {variants.length} variant{variants.length > 1 ? "s" : ""}
+              </span>
+            )}
+          </div>
           <h1 className="text-2xl font-bold font-display text-[var(--navy)]">{tc.name}</h1>
           <div className="text-sm text-muted-foreground mt-1">{project?.name} · {municipality ? `${municipality.name}, ${municipality.state}` : "No municipality"}{property ? ` · ${property.name}` : ""}</div>
         </div>
         <div className="flex gap-2">
+          {canWrite && <Button variant="outline" onClick={() => setVariantModal(true)} data-testid="clone-variant-btn"><CopyPlus size={15} className="mr-1" /> Clone Variant</Button>}
           <Button variant="outline" onClick={() => nav(`/comparison?tc=${id}`)}><Columns3 size={15} className="mr-1" /> AI Comparison</Button>
           <Button className="bg-[var(--orange)] hover:bg-[var(--orange-600)]" onClick={() => setFindModal(true)} data-testid="create-finding-btn"><Flag size={15} className="mr-1" /> Create Finding</Button>
         </div>
@@ -123,6 +137,19 @@ export default function TestCaseDetail() {
               </div>
             ))}
           </div>
+          {variants.length > 0 && (
+            <div className="bg-card border rounded-xl p-5" data-testid="variants-card">
+              <h3 className="font-semibold font-display text-[var(--navy)] mb-3 flex items-center gap-2"><GitBranch size={15} /> Variants of this test ({variants.length})</h3>
+              <div className="space-y-1.5">
+                {variants.map((v) => (
+                  <Link key={v.id} to={`/testcases/${v.id}`} className="flex items-center justify-between py-1.5 px-2 rounded-lg hover:bg-[var(--paper)] text-sm">
+                    <span className="font-medium text-[var(--navy)]">{v.name}</span>
+                    <span className="text-xs text-muted-foreground">{v.status}</span>
+                  </Link>
+                ))}
+              </div>
+            </div>
+          )}
         </TabsContent>
 
         <TabsContent value="responses">
@@ -261,7 +288,55 @@ export default function TestCaseDetail() {
       {findModal && <FindingModal open={findModal} setOpen={setFindModal} tc={tc} project={project} config={config} onDone={refresh} />}
       {goldModal && <GoldModal open={goldModal} setOpen={setGoldModal} existing={gold_standard} tcId={id} onDone={refresh} />}
       {annotModal && <AnnotationModal data={annotModal} setData={setAnnotModal} tcId={id} config={config} onDone={refresh} />}
+      {variantModal && <VariantModal tc={tc} setOpen={setVariantModal} nav={nav} />}
     </div>
+  );
+}
+
+function VariantModal({ tc, setOpen, nav }) {
+  const [v, setV] = useState({
+    name: `${tc.name} (Variant)`,
+    scenario: tc.scenario || "",
+    prompts: (tc.prompts || [{ turn: 1, text: "" }]).map((p) => ({ ...p })),
+  });
+  const [busy, setBusy] = useState(false);
+  const setPrompt = (i, text) => setV((s) => { const p = [...s.prompts]; p[i] = { ...p[i], text }; return { ...s, prompts: p }; });
+  const addPrompt = () => setV((s) => ({ ...s, prompts: [...s.prompts, { turn: s.prompts.length + 1, text: "" }] }));
+  const rmPrompt = (i) => setV((s) => ({ ...s, prompts: s.prompts.filter((_, x) => x !== i).map((p, x) => ({ ...p, turn: x + 1 })) }));
+
+  const save = async () => {
+    if (!v.name.trim()) return toast.error("Variant name required");
+    if (!v.prompts.some((p) => p.text.trim())) return toast.error("At least one prompt required");
+    setBusy(true);
+    try {
+      const { data } = await api.post(`/testcases/${tc.id}/clone`, v);
+      toast.success("Variant created — probe the scenario from a new angle");
+      setOpen(false);
+      nav(`/testcases/${data.id}`);
+    } catch (e) {
+      toast.error(formatApiErrorDetail(e.response?.data?.detail) || "Clone failed");
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <FormModal open onOpenChange={() => setOpen(false)} title="Clone as Variant — tweak the prompts" onSubmit={save} submitLabel={busy ? "Creating…" : "Create Variant"} wide>
+      <p className="text-xs text-muted-foreground -mt-1">Copies municipality, property, category, criticality, expected behaviors and the Gold Standard (as draft). Responses and evaluations start fresh.</p>
+      <Field label="Variant Name"><Input value={v.name} onChange={(e) => setV({ ...v, name: e.target.value })} data-testid="variant-name" /></Field>
+      <Field label="Scenario"><Textarea rows={2} value={v.scenario} onChange={(e) => setV({ ...v, scenario: e.target.value })} /></Field>
+      <div>
+        <div className="flex items-center justify-between mb-2">
+          <span className="text-xs font-semibold text-muted-foreground">TWEAKED PROMPT SEQUENCE</span>
+          <Button type="button" size="sm" variant="outline" onClick={addPrompt} data-testid="variant-add-prompt"><Plus size={14} /> Turn</Button>
+        </div>
+        {v.prompts.map((p, i) => (
+          <div key={i} className="flex gap-2 mb-2 items-start">
+            <div className="mt-2 text-xs font-bold text-[var(--orange)] w-14 shrink-0">Turn {p.turn}</div>
+            <Textarea value={p.text} onChange={(e) => setPrompt(i, e.target.value)} rows={2} className="flex-1" data-testid={`variant-prompt-${i}`} />
+            {v.prompts.length > 1 && <Button type="button" size="icon" variant="ghost" onClick={() => rmPrompt(i)}><Trash2 size={14} /></Button>}
+          </div>
+        ))}
+      </div>
+    </FormModal>
   );
 }
 

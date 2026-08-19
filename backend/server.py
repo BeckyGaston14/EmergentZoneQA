@@ -277,10 +277,12 @@ async def testcase_full(id: str, user=Depends(get_current_user)):
     project = await db.projects.find_one({"id": tc.get("project_id")}, {"_id": 0})
     muni = await db.municipalities.find_one({"id": tc.get("municipality_id")}, {"_id": 0})
     prop = await db.properties.find_one({"id": tc.get("property_id")}, {"_id": 0})
+    variants = await db.testcases.find({"variant_of": id}, {"_id": 0, "id": 1, "name": 1, "status": 1, "created_at": 1}).to_list(50)
+    parent = await db.testcases.find_one({"id": tc.get("variant_of")}, {"_id": 0, "id": 1, "name": 1}) if tc.get("variant_of") else None
     return {"testcase": tc, "responses": responses, "gold_standard": gold, "evaluations": evals,
             "findings": findings, "retests": retests, "activities": activities, "evidence": evidence,
             "project": project, "municipality": muni, "property": prop, "annotations": annotations,
-            "claims": claims}
+            "claims": claims, "variants": variants, "parent": parent}
 
 @api.get("/list/testcases-enriched")
 async def testcases_enriched(user=Depends(get_current_user)):
@@ -1120,6 +1122,30 @@ async def delete_attachment(id: str, user=Depends(require_writer)):
     await log_activity(res.get("entity_type", ""), res.get("entity_id", ""), "attachment removed", user,
                        res.get("original_filename", ""))
     return {"ok": True}
+
+# ---------- Test variants (clone with tweaked prompts) ----------
+@api.post("/testcases/{id}/clone")
+async def clone_testcase(id: str, body: Dict[str, Any], user=Depends(require_writer)):
+    src = await crud_get("testcases", id)
+    new = {k: src.get(k) for k in ("project_id", "municipality_id", "property_id", "category", "subcategory",
+                                   "test_type", "criticality", "difficulty", "scenario", "purpose",
+                                   "prompts", "expected_behaviors", "bassett_version", "evidence_ids")}
+    overrides = {k: v for k, v in body.items() if k in ("name", "prompts", "expected_behaviors",
+                                                        "scenario", "purpose", "criticality", "difficulty")}
+    new.update(overrides)
+    new["name"] = (new.get("name") or "").strip() or f"{src['name']} (Variant)"
+    new["status"] = "Draft"
+    new["variant_of"] = id
+    doc = await crud_create("testcases", new, user)
+    # Copy the Gold Standard as a draft starting point (variant may need adjustments)
+    gold = await db.goldstandards.find_one({"testcase_id": id}, {"_id": 0})
+    if gold:
+        g = dict(gold)
+        g.update({"id": new_id(), "testcase_id": doc["id"], "review_status": "Draft",
+                  "created_at": now_iso(), "created_by": user["name"]})
+        await db.goldstandards.insert_one(dict(g))
+    await log_activity("testcases", id, "variant created", user, doc["name"])
+    return doc
 
 # ---------- Seed ----------
 @api.post("/seed")

@@ -60,12 +60,16 @@ Administrator, QA Manager, Tester, Developer/Product, Viewer (read-only).
 - **File Attachments** (Emergent Object Storage): testers attach ordinance PDFs/screenshots to Findings (detail panel), Evidence (edit modal via ResourceList `attachable` prop + per-card in test case Evidence tab). API: `POST /api/attachments/upload` (multipart, whitelist pdf/png/jpg/jpeg/gif/webp/txt/csv, 20MB cap, entity_type finding|evidence|testcase), `GET /api/attachments?entity_type=&entity_id=`, `GET /api/attachments/{id}/download` (Bearer or `?auth=` token for img/anchor tags), `DELETE` = soft-delete (`is_deleted`). Storage init at startup with stale-key force-reinit retry; paths `zoneqa-bassett/uploads/{entity}/{uuid}.{ext}`. Component: `/app/frontend/src/components/Attachments.jsx` (thumbnails, download, delete).
 - Cumulative backend regression: 91 pytest cases green (+ test_iter5_attachments.py 15). Stale test municipality removed.
 
+## Implemented (2026-02 session 2, batch 5) — self-tested (curl round-trip + UI E2E screenshot)
+- **Test Variants**: `POST /api/testcases/{id}/clone` copies project/muni/property/category/criticality/expected behaviors (+ Gold Standard as Draft), accepts overrides (name, prompts, scenario, purpose), sets `variant_of` lineage, status Draft, fresh responses/evals. UI: "Clone Variant" button on test case detail → modal to tweak name/scenario/prompt sequence → navigates to new variant. Lineage chips: "Variant of: <parent>" (links back) + variant count on parent; Variants card in Overview tab. One demo variant kept: "NYC C5-3 retail permitted use (Variant)".
+
+
 
 
 ## Backlog / Remaining (P1/P2)
 - P1: User pastes Bassett API key in Admin → Integrations to activate Bassett live runs (only remaining step for feature 5).
 - P1: Saved views for other list pages (findings, municipalities).
-- P2: In-app notifications (+ future Slack/email), test variants, peer-review/double-review & disagreement tracking, bulk import from existing Lovable app, weekly leadership digest email.
+- P2: In-app notifications (+ future Slack/email), peer-review/double-review & disagreement tracking, bulk import from existing Lovable app, weekly leadership digest email.
 
 ## Next Tasks
 See Next Action Items in finish summary.
