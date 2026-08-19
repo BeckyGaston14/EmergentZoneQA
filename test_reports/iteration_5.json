@@ -1,0 +1,50 @@
+{
+  "summary": "Iteration 5 GREEN — File Attachments via Emergent Object Storage fully verified end-to-end. New backend suite /app/backend/tests/test_iter5_attachments.py = 15/15 PASS covering finding+evidence round-trip (upload txt & png, list, download Bearer + ?auth= query token, soft-delete), rejections (.exe/.sh 400, invalid entity_type 400, viewer 403 on upload+delete, unauth download 401), and evidence entity parity. Frontend E2E via Playwright: Findings detail panel shows [data-testid=attachments-finding] with Attach files btn; upload 69-byte PNG → attachment-item renders with thumbnail (naturalWidth=1), download href contains ?auth= token and fetches 200 image/png 69 bytes, delete removes item. Evidence page edit modal shows [data-testid=attachments-evidence] with upload/download/delete working. Test case detail NYC → Evidence tab renders attachments-evidence block per evidence card. Regression: full backend suite 90/91 pass; the single failure is a pre-existing iter4 assertion (munis_total == 4) that now sees 5 munis due to a leftover 'City of Newport News Virginia' from a prior iteration's UI test — NOT caused by iter5 code. Storage init logged 'Object storage initialized' at startup; upload storage_path prefix is 'zoneqa-bassett/uploads/{entity_type}/{uuid}.{ext}' as spec'd. Cleanup: 0 attachments remain across all findings and evidence records.",
+  "ai_features_verdicts": [
+    "Emergent Object Storage (attachments) - pass - evidence: 15/15 iter5 tests via /app/backend/tests/test_iter5_attachments.py; verified byte-exact round-trip (uploaded TINY_PNG 69 bytes, downloaded and asserted r.content == TINY_PNG; TINY_TXT 42 bytes same); storage_path returned starts with 'zoneqa-bassett/uploads/finding/' + uuid + .png; ?auth= query token download works without Authorization header (real image_bin fetched into <img> naturalWidth=1); soft-delete: subsequent list omits id and download → 404. Startup log confirms 'Object storage initialized'. Command: python -m pytest backend/tests/test_iter5_attachments.py -v → 15 passed in 5.42s. Skill: ai-testing-core (no dedicated storage skill required)."
+  ],
+  "skills_loaded": ["ai-testing-core"],
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "N/A - stale seed", "issue": "5 municipalities in DB (expected 4) - 'City of Newport News Virginia' is a leftover from a prior UI iteration's test data. Causes /app/backend/tests/test_iter4_features.py::TestCoverage::test_coverage_shape_and_gaps to fail with 'expected 4 munis, got 5'. NOT introduced by iter5 attachments code. Preview URL DB seeding was not re-run."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Evidence edit modal", "issues": ["Radix Dialog console warning: 'Missing Description or aria-describedby={undefined} for {DialogContent}'. Cosmetic a11y warning only, no functional impact — could add aria-describedby to FormModal DialogContent."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iter5_attachments.py",
+    "/app/test_reports/pytest/iter5_results.xml",
+    "/app/test_reports/pytest/iter5_full.xml"
+  ],
+  "action_items": [
+    "OPTIONAL: delete stale 'City of Newport News Virginia' municipality via admin UI or DELETE /api/municipalities/125ca9b7-594c-4c61-8d8b-a7849c293b1f so iter4 coverage assertion (munis_total == 4) passes again. Alternative: loosen the iter4 assertion to >=4.",
+    "OPTIONAL a11y: add aria-describedby (or DialogDescription) to FormModal's DialogContent to silence Radix warning."
+  ],
+  "critical_code_review_comments": [
+    "Attachments upload/list/download/delete are cleanly scoped: allowed_ext whitelist (pdf/png/jpg/jpeg/gif/webp/txt/csv), 20MB cap, entity_type whitelist (finding/evidence/testcase), require_writer on POST+DELETE, get_current_user on GET list, JWT decode+user-exists check inside download so ?auth= query path can't be bypassed by a stale token whose user was deleted.",
+    "Stale-storage-key resilience: PUT/GET both retry once after force-reinit on 404 from object store. Startup init_storage() is called and its success is logged. Good.",
+    "download_attachment returns Response with content_type + Content-Disposition inline & original_filename → proper for <img>/<a> tags. filename value is not escaped for quotes though — a filename with a double-quote would break the header. Low risk (extension whitelist limits it) but consider quoting/sanitising.",
+    "delete_attachment is soft-only (is_deleted flag) — matches spec. No hard delete API exists; storage objects are orphaned in Emergent Object Storage forever. Acceptable per requirements but worth documenting for cost/retention.",
+    "Attachments.jsx: dlUrl(f) embeds the JWT into <img src> and <a href>. Anyone who copies the page HTML shares their token. Since it's short-lived and this is an internal QA tool, acceptable — but could be flagged for future auth-hardening (e.g. short-lived signed URLs).",
+    "Cleanup coverage: all 15 iter5 tests use TEST_iter5_* filenames and are soft-deleted in the module-scoped autouse fixture; final DB scan shows 0 attachments across all findings/evidence."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iter5_attachments.py (NEW - 15 pytest tests)"
+  ],
+  "success_rate": {
+    "backend": "100% for iter5 (15/15). Cumulative regression: 90/91 (the 1 failure is pre-existing iter4 assertion drift due to seed leak, not iter5).",
+    "frontend": "100% (Findings attachments upload+thumbnail+download+delete, Evidence modal attachments upload+download+delete, TestCase Evidence tab shows per-evidence-card Attachments block — all verified)"
+  },
+  "test_credentials": "admin@zoneomics.com / Bassett2026! (primary); viewer@zoneomics.com / Password1! (403 role-gate check).",
+  "seed_data_creation": "None persistent — every uploaded attachment (TEST_iter5_note.txt, TEST_iter5.png, TEST_iter5_ev.png, TEST_iter5_delme.txt, TEST_iter5_auth.txt, TEST_iter5_viewer.txt attempt, and 3 UI-uploaded tiny.png files) was soft-deleted either by the test itself or the module cleanup fixture. Final verification: 0 attachments across all 4 findings and 4 evidence records.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Iter5 attachments feature is fully green. Test suite: /app/backend/tests/test_iter5_attachments.py (15 tests, 5.4s) - safe to re-run, module-scoped autouse cleanup fixture removes anything it creates. Preview URL storage init is confirmed. If iter4 TestCoverage failure needs to be fixed: the extra municipality is id 125ca9b7-594c-4c61-8d8b-a7849c293b1f 'City of Newport News Virginia' — DELETE /api/municipalities/{id} with admin bearer will restore the 4-muni baseline. UI test details: TestCases table rows use data-testid='testcase-row' with onClick nav; Evidence page rows use data-testid='evidence-row' click→edit modal; Findings uses data-testid='finding-row' click→detail panel. Attachments component testids: attachments-{entityType}, attach-file-btn, attach-file-input (hidden), attachment-item, attachment-download, attachment-delete. Login form Submit button label is 'Sign in' (no type=submit selector; use get_by_role('button', name='Sign in')). After login, root path '/' renders dashboard - wait for text='QA Dashboard' rather than '/dashboard' URL.",
+  "rca of the issue": "No blocking issues in iter5 scope. The only non-iter5 failure (iter4 coverage munis_total==4 assertion) has a clear RCA: prior UI-testing iteration created a 'City of Newport News Virginia' municipality via the Add Municipality modal and did not clean it up. Mitigation: either delete that record (DELETE /api/municipalities/125ca9b7-594c-4c61-8d8b-a7849c293b1f) or relax the assertion to >=4."
+}

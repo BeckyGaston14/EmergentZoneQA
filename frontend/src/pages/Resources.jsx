@@ -66,7 +66,7 @@ export function Properties() {
 }
 
 export function Evidence() {
-  return <ResourceList title="Ordinance Evidence" subtitle="Authoritative zoning sources & Gold Standard evidence base." collection="evidence"
+  return <ResourceList title="Ordinance Evidence" subtitle="Authoritative zoning sources & Gold Standard evidence base." collection="evidence" attachable="evidence"
     columns={[
       { key: "document_name", label: "Document", render: (r) => <span className="font-semibold text-[var(--navy)]">{r.document_name}</span> },
       { key: "doc_type", label: "Type" },

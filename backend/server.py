@@ -8,7 +8,7 @@ from datetime import datetime, timezone, timedelta
 from typing import List, Optional, Any, Dict
 
 import jwt, bcrypt, httpx, asyncio
-from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, Response
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, Response, UploadFile, File, Form, Query
 from emergentintegrations.llm.chat import LlmChat, UserMessage
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -1024,6 +1024,103 @@ async def calendar_all_events(user=Depends(get_current_user)):
     events.sort(key=lambda e: e["date"])
     return events
 
+# ---------- Attachments (Emergent Object Storage) ----------
+STORAGE_BASE = (os.environ.get("INTEGRATION_PROXY_URL") or "").strip() or "https://integrations.emergentagent.com"
+STORAGE_URL = STORAGE_BASE.rstrip("/") + "/objstore/api/v1/storage"
+APP_STORAGE_PREFIX = "zoneqa-bassett"
+_storage_key = None
+
+async def init_storage(force: bool = False):
+    global _storage_key
+    if _storage_key and not force:
+        return _storage_key
+    async with httpx.AsyncClient(timeout=30) as hc:
+        r = await hc.post(f"{STORAGE_URL}/init", json={"emergent_key": os.environ.get("EMERGENT_LLM_KEY")})
+        r.raise_for_status()
+        _storage_key = r.json()["storage_key"]
+    return _storage_key
+
+ALLOWED_EXT = {"pdf", "png", "jpg", "jpeg", "gif", "webp", "txt", "csv"}
+MAX_UPLOAD = 20 * 1024 * 1024  # 20 MB
+ATTACH_ENTITIES = {"finding", "evidence", "testcase"}
+
+@api.post("/attachments/upload")
+async def upload_attachment(entity_type: str = Form(...), entity_id: str = Form(...),
+                            file: UploadFile = File(...), user=Depends(require_writer)):
+    if entity_type not in ATTACH_ENTITIES:
+        raise HTTPException(400, "Invalid entity_type")
+    ext = file.filename.rsplit(".", 1)[-1].lower() if "." in (file.filename or "") else ""
+    if ext not in ALLOWED_EXT:
+        raise HTTPException(400, f"File type .{ext} not allowed. Allowed: {', '.join(sorted(ALLOWED_EXT))}")
+    data = await file.read()
+    if len(data) > MAX_UPLOAD:
+        raise HTTPException(400, "File exceeds 20 MB limit")
+    path = f"{APP_STORAGE_PREFIX}/uploads/{entity_type}/{new_id()}.{ext}"
+    content_type = file.content_type or "application/octet-stream"
+    key = await init_storage()
+    async with httpx.AsyncClient(timeout=120) as hc:
+        r = await hc.put(f"{STORAGE_URL}/objects/{path}",
+                         headers={"X-Storage-Key": key, "Content-Type": content_type}, content=data)
+        if r.status_code == 404:  # stale storage key — force re-init once and retry
+            key = await init_storage(force=True)
+            r = await hc.put(f"{STORAGE_URL}/objects/{path}",
+                             headers={"X-Storage-Key": key, "Content-Type": content_type}, content=data)
+        if r.status_code >= 400:
+            raise HTTPException(502, f"Storage upload failed ({r.status_code})")
+        result = r.json()
+    doc = {"id": new_id(), "entity_type": entity_type, "entity_id": entity_id,
+           "storage_path": result["path"], "original_filename": file.filename,
+           "content_type": content_type, "size": result.get("size", len(data)),
+           "is_deleted": False, "uploaded_by": user["name"], "created_at": now_iso()}
+    await db.attachments.insert_one(dict(doc))
+    await log_activity(entity_type, entity_id, "attachment uploaded", user, file.filename)
+    return clean(doc)
+
+@api.get("/attachments")
+async def list_attachments(entity_type: str, entity_id: str, user=Depends(get_current_user)):
+    return await db.attachments.find({"entity_type": entity_type, "entity_id": entity_id,
+                                      "is_deleted": False}, {"_id": 0}).to_list(200)
+
+@api.get("/attachments/{id}/download")
+async def download_attachment(id: str, request: Request, auth: str = Query(None)):
+    # <img>/anchor tags can't send headers — accept token via ?auth= as well
+    token = auth
+    if not token:
+        h = request.headers.get("Authorization", "")
+        token = h[7:] if h.startswith("Bearer ") else request.cookies.get("access_token")
+    if not token:
+        raise HTTPException(401, "Not authenticated")
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALG])
+    except jwt.InvalidTokenError:
+        raise HTTPException(401, "Invalid token")
+    if not await db.users.find_one({"id": payload["sub"]}, {"_id": 1}):
+        raise HTTPException(401, "User not found")
+    rec = await db.attachments.find_one({"id": id, "is_deleted": False}, {"_id": 0})
+    if not rec:
+        raise HTTPException(404, "Attachment not found")
+    key = await init_storage()
+    async with httpx.AsyncClient(timeout=60) as hc:
+        r = await hc.get(f"{STORAGE_URL}/objects/{rec['storage_path']}", headers={"X-Storage-Key": key})
+        if r.status_code == 404:
+            key = await init_storage(force=True)
+            r = await hc.get(f"{STORAGE_URL}/objects/{rec['storage_path']}", headers={"X-Storage-Key": key})
+        if r.status_code >= 400:
+            raise HTTPException(502, f"Storage read failed ({r.status_code})")
+        content = r.content
+    safe_name = (rec.get("original_filename") or "file").replace('"', "")
+    return Response(content=content, media_type=rec.get("content_type", "application/octet-stream"),
+                    headers={"Content-Disposition": f'inline; filename="{safe_name}"'})
+
+@api.delete("/attachments/{id}")
+async def delete_attachment(id: str, user=Depends(require_writer)):
+    res = await db.attachments.find_one_and_update({"id": id}, {"$set": {"is_deleted": True}})
+    if not res:
+        raise HTTPException(404, "Attachment not found")
+    await log_activity(res.get("entity_type", ""), res.get("entity_id", ""), "attachment removed", user,
+                       res.get("original_filename", ""))
+    return {"ok": True}
+
 # ---------- Seed ----------
 @api.post("/seed")
 async def seed(user=Depends(get_current_user)):
@@ -1103,6 +1200,11 @@ DEFAULT_CONFIG = {
 async def startup():
     await db.users.create_index("email", unique=True)
     await db.users.create_index("id", unique=True)
+    try:
+        await init_storage()
+        logger.info("Object storage initialized")
+    except Exception as e:
+        logger.error(f"Object storage init failed: {e}")
     # seed admin + test users
     admin_email = os.environ.get("ADMIN_EMAIL", "admin@zoneomics.com")
     admin_pw = os.environ.get("ADMIN_PASSWORD", "Bassett2026!")

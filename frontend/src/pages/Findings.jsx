@@ -3,7 +3,9 @@ import { useSearchParams, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { useConfig } from "../lib/hooks";
+import { useAuth } from "../lib/auth";
 import { PageHeader, CritBadge } from "../components/shared";
+import { Attachments } from "../components/Attachments";
 import { Button } from "../components/ui/button";
 import { Textarea } from "../components/ui/textarea";
 import { FormModal, Field, ListSelect } from "../components/forms";
@@ -16,6 +18,7 @@ export default function Findings() {
   const [sp, setSp] = useSearchParams();
   const nav = useNavigate();
   const qc = useQueryClient();
+  const { user } = useAuth();
   const { data: config } = useConfig();
   const { data: findings = [] } = useQuery({ queryKey: ["findings"], queryFn: async () => (await api.get("/findings")).data });
   const [sel, setSel] = useState(null);
@@ -78,6 +81,10 @@ export default function Findings() {
                   ))}</div>
                 </div>
               )}
+
+              <div className="mt-4 border-t pt-4">
+                <Attachments entityType="finding" entityId={sel.id} canWrite={user && user.role !== "viewer"} />
+              </div>
               <Button variant="link" className="px-0 mt-2" onClick={() => nav(`/testcases/${sel.testcase_id}`)}>Open source test case →</Button>
             </div>
           )}

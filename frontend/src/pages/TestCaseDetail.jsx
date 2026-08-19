@@ -7,6 +7,7 @@ import { useAuth } from "../lib/auth";
 import { CritBadge, ResultBadge, ScorePill } from "../components/shared";
 import { AnnotatedResponse } from "../components/AnnotatedResponse";
 import { ClaimsPanel } from "../components/ClaimsPanel";
+import { Attachments } from "../components/Attachments";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -196,6 +197,9 @@ export default function TestCaseDetail() {
                 <div className="flex items-center justify-between"><span className="font-semibold text-[var(--navy)]">{e.document_name}</span><span className="text-xs text-green-700 font-semibold">{e.verification_status}</span></div>
                 <div className="text-xs text-muted-foreground mt-0.5">{e.citation} · Effective {e.effective_date}</div>
                 <p className="text-sm mt-2 prose-response bg-[var(--paper)] rounded p-2">{e.relevant_text}</p>
+                <div className="mt-3 border-t pt-3">
+                  <Attachments entityType="evidence" entityId={e.id} canWrite={canWrite} compact />
+                </div>
               </div>
             ))}
           </div>

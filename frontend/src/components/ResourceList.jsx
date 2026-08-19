@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { useCollection, useSave, useDelete, useConfig } from "../lib/hooks";
+import { useAuth } from "../lib/auth";
 import { PageHeader } from "./shared";
 import { FormModal, Field, SelectOrAdd, ListSelect, DimSelect } from "./forms";
+import { Attachments } from "./Attachments";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Textarea } from "./ui/textarea";
@@ -9,9 +11,10 @@ import { Plus, Pencil, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
 // schema field: {key,label,type,options,collection,labelFn,addFields,render,col}
-export default function ResourceList({ title, subtitle, collection, columns, fields, initial = {}, rowLink }) {
+export default function ResourceList({ title, subtitle, collection, columns, fields, initial = {}, rowLink, attachable }) {
   const { data = [] } = useCollection(collection);
   const { data: config } = useConfig();
+  const { user } = useAuth();
   const save = useSave(collection);
   const del = useDelete(collection);
   const [open, setOpen] = useState(false);
@@ -72,6 +75,11 @@ export default function ResourceList({ title, subtitle, collection, columns, fie
             </div>
           ))}
         </div>
+        {attachable && form.id && (
+          <div className="border-t pt-4 mt-2">
+            <Attachments entityType={attachable} entityId={form.id} canWrite={user && user.role !== "viewer"} />
+          </div>
+        )}
       </FormModal>
     </div>
   );
