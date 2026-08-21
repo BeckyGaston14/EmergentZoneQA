@@ -161,12 +161,19 @@ export default function TestCases() {
             <Field label="Criticality"><DimSelect config={config} keyName="criticality" value={f.criticality} onChange={(v) => set("criticality", v)} testid="tc-crit" /></Field>
             <Field label="Difficulty"><DimSelect config={config} keyName="difficulty" value={f.difficulty} onChange={(v) => set("difficulty", v)} /></Field>
             <div className="col-span-2"><Field label="Scenario"><Textarea value={f.scenario || ""} onChange={(e) => set("scenario", e.target.value)} rows={2} /></Field></div>
-            <div className="col-span-2"><Field label="Test Purpose / Expected Behavior"><Textarea value={f.purpose || ""} onChange={(e) => set("purpose", e.target.value)} rows={2} /></Field></div>
+            <div className="col-span-2"><Field label="Test Purpose"><Textarea value={f.purpose || ""} onChange={(e) => set("purpose", e.target.value)} rows={2} placeholder="Why this test exists — what capability it probes" /></Field></div>
 
             <div className="col-span-2">
-              <div className="flex items-center justify-between mb-2"><span className="text-xs font-semibold text-muted-foreground">EXPECTED BEHAVIORS</span><Button type="button" size="sm" variant="outline" onClick={addEB}><Plus size={14} /></Button></div>
+              <div className="flex items-center justify-between mb-2"><span className="text-xs font-semibold text-muted-foreground">EXPECTED BEHAVIORS (separate, reorderable)</span><Button type="button" size="sm" variant="outline" onClick={addEB} data-testid="add-behavior-btn"><Plus size={14} /></Button></div>
               {(f.expected_behaviors || []).map((eb, i) => (
-                <div key={i} className="flex gap-2 mb-2"><Input value={eb.text} placeholder="e.g. Cite NYC ZR §32-00" onChange={(e) => setEB(i, e.target.value)} /><Button type="button" size="icon" variant="ghost" onClick={() => setF((s) => ({ ...s, expected_behaviors: s.expected_behaviors.filter((_, x) => x !== i) }))}><X size={14} /></Button></div>
+                <div key={i} className="flex gap-1.5 mb-2 items-center">
+                  <div className="flex flex-col gap-0.5">
+                    <button type="button" disabled={i === 0} className="text-muted-foreground hover:text-[var(--navy)] disabled:opacity-20 text-[10px] leading-none" onClick={() => setF((s) => { const e = [...s.expected_behaviors]; [e[i - 1], e[i]] = [e[i], e[i - 1]]; return { ...s, expected_behaviors: e }; })} data-testid={`eb-up-${i}`}>▲</button>
+                    <button type="button" disabled={i === (f.expected_behaviors.length - 1)} className="text-muted-foreground hover:text-[var(--navy)] disabled:opacity-20 text-[10px] leading-none" onClick={() => setF((s) => { const e = [...s.expected_behaviors]; [e[i + 1], e[i]] = [e[i], e[i + 1]]; return { ...s, expected_behaviors: e }; })} data-testid={`eb-down-${i}`}>▼</button>
+                  </div>
+                  <Input value={eb.text} placeholder="e.g. Cite NYC ZR §32-00" onChange={(e) => setEB(i, e.target.value)} data-testid={`eb-text-${i}`} />
+                  <Button type="button" size="icon" variant="ghost" onClick={() => setF((s) => ({ ...s, expected_behaviors: s.expected_behaviors.filter((_, x) => x !== i) }))}><X size={14} /></Button>
+                </div>
               ))}
             </div>
 

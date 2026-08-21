@@ -27,9 +27,9 @@ export function ScorePill({ score }) {
   return <span className="inline-flex items-center justify-center rounded-md px-2 py-0.5 text-sm font-bold text-white min-w-[42px]" style={{ background: c }}>{s.toFixed(1)}</span>;
 }
 
-export function StatCard({ label, value, accent, icon: Icon, sub, testid, onClick }) {
+export function StatCard({ label, value, accent, icon: Icon, sub, testid, onClick, title }) {
   return (
-    <div data-testid={testid} onClick={onClick}
+    <div data-testid={testid} onClick={onClick} title={title}
       className={cn("bg-card rounded-xl border p-4 card-hover", onClick && "cursor-pointer")}>
       <div className="flex items-start justify-between">
         <div>

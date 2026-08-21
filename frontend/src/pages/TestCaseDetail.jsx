@@ -40,14 +40,48 @@ export default function TestCaseDetail() {
   const [goldModal, setGoldModal] = useState(false);
   const [annotModal, setAnnotModal] = useState(null);
   const [variantModal, setVariantModal] = useState(false);
+  const [retestModal, setRetestModal] = useState(null);
+  const [tab, setTab] = useState("overview");
   const [running, setRunning] = useState(false);
 
   const canWrite = user && user.role !== "viewer";
+  const { data: allTcs = [] } = useQuery({ queryKey: ["tc-nav"], queryFn: async () => (await api.get("/testcases")).data });
 
   if (isLoading || !data) return <div className="text-muted-foreground">Loading test case…</div>;
-  const { testcase: tc, responses, gold_standard, evaluations, findings, retests, activities, evidence, project, municipality, property, annotations = [], claims = [], variants = [], parent = null } = data;
+  const { testcase: tc, responses, gold_standard, evaluations, findings, retests, activities, evidence, project, municipality, property, annotations = [], claims = [], variants = [], parent = null, test_runs = [] } = data;
   const evalFor = (m) => evaluations.filter((e) => e.model === m).slice(-1)[0];
-  const respFor = (m) => responses.filter((r) => r.model === m).sort((a, b) => a.turn - b.turn);
+  const respFor = (m) => responses.filter((r) => r.model === m && !r.superseded).sort((a, b) => a.turn - b.turn);
+  const supersededCount = responses.filter((r) => r.superseded).length;
+
+  // Prev / Next navigation
+  const navIdx = allTcs.findIndex((t) => t.id === id);
+  const prevTc = navIdx > 0 ? allTcs[navIdx - 1] : null;
+  const nextTc = navIdx >= 0 && navIdx < allTcs.length - 1 ? allTcs[navIdx + 1] : null;
+
+  // Workflow stage: Setup → Responses → Evidence → Evaluation → Findings → Complete
+  const bassettEval = evalFor("Bassett");
+  const goldApproved = gold_standard && ["Approved", "Insufficient Verified Evidence"].includes(gold_standard.review_status);
+  const failedEval = bassettEval && ["Fail", "Critical Fail", "Needs Improvement"].includes(bassettEval.final_result);
+  const STAGES = [
+    { key: "setup", label: "Setup", done: (tc.prompts || []).some((p) => p.text) && !!gold_standard, req: "Define prompts and draft a Gold Standard" },
+    { key: "responses", label: "Responses", done: responses.some((r) => !r.superseded), req: "Capture at least one model response" },
+    { key: "evidence", label: "Evidence", done: evidence.length > 0 && goldApproved, req: "Link evidence and approve the Gold Standard" },
+    { key: "evaluation", label: "Evaluation", done: !!bassettEval, req: "Complete the Bassett evaluation" },
+    { key: "findings", label: "Findings", done: !failedEval || findings.length > 0, req: "File a finding for the failed evaluation" },
+    { key: "complete", label: "Complete", done: ["Complete", "Pass", "Closed"].includes(tc.status) || (!!bassettEval && !failedEval), req: "" },
+  ];
+  const stageIdx = STAGES.findIndex((s) => !s.done);
+  const currentStage = stageIdx === -1 ? STAGES.length - 1 : stageIdx;
+  const PRIMARY = {
+    0: { label: "Continue to Responses", tab: "responses" },
+    1: { label: "Capture Responses", tab: "responses" },
+    2: { label: "Continue to Evidence", tab: "evidence" },
+    3: { label: "Complete Evaluation", tab: "evaluation" },
+    4: { label: "Create Finding", tab: "findings", action: () => setFindModal(true) },
+    5: { label: "Workflow Complete", tab: "overview" },
+  };
+
+  const TAB_COUNTS = { responses: responses.filter((r) => !r.superseded).length, claims: claims.length, evidence: evidence.length, evaluation: evaluations.length, findings: findings.length, retests: retests.length, activity: activities.length };
 
   const refresh = () => qc.invalidateQueries({ queryKey: ["tc-full", id] });
 
@@ -83,8 +117,17 @@ export default function TestCaseDetail() {
 
   return (
     <div>
-      <button onClick={() => nav("/testcases")} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-[var(--navy)] mb-3"><ArrowLeft size={15} /> Test Cases</button>
-      <div className="flex items-start justify-between mb-5 flex-wrap gap-3">
+      <div className="flex items-center justify-between mb-3">
+        <button onClick={() => nav("/testcases")} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-[var(--navy)]"><ArrowLeft size={15} /> Test Cases</button>
+        <div className="flex items-center gap-2 text-xs">
+          {prevTc && <button className="text-muted-foreground hover:text-[var(--navy)] font-semibold" onClick={() => nav(`/testcases/${prevTc.id}`)} data-testid="prev-test-btn">← Prev: {prevTc.name.slice(0, 28)}</button>}
+          {prevTc && nextTc && <span className="text-muted-foreground">|</span>}
+          {nextTc && <button className="text-muted-foreground hover:text-[var(--navy)] font-semibold" onClick={() => nav(`/testcases/${nextTc.id}`)} data-testid="next-test-btn">Next: {nextTc.name.slice(0, 28)} →</button>}
+        </div>
+      </div>
+      {/* Sticky test context bar */}
+      <div className="sticky top-0 z-20 bg-[var(--paper)]/95 backdrop-blur border-b -mx-2 px-2 py-2 mb-4" data-testid="sticky-context">
+      <div className="flex items-start justify-between flex-wrap gap-3">
         <div>
           <div className="flex items-center gap-2 mb-1 flex-wrap">
             <CritBadge value={tc.criticality} /><span className="text-xs text-muted-foreground">{tc.test_type} · Difficulty {tc.difficulty}</span>
@@ -103,7 +146,7 @@ export default function TestCaseDetail() {
             )}
           </div>
           <h1 className="text-2xl font-bold font-display text-[var(--navy)]">{tc.name}</h1>
-          <div className="text-sm text-muted-foreground mt-1">{project?.name} · {municipality ? `${municipality.name}, ${municipality.state}` : "No municipality"}{property ? ` · ${property.name}` : ""}</div>
+          <div className="text-sm text-muted-foreground mt-1">{project?.name} · {municipality ? `${municipality.name}, ${municipality.state}` : "No municipality"}{property ? ` · ${property.name}` : ""} · <span className="font-semibold text-[var(--navy)]">{tc.status}</span>{bassettEval?.bassett_version ? ` · ${bassettEval.bassett_version}` : ""}{tc.environment ? ` · ${tc.environment}` : ""}</div>
         </div>
         <div className="flex gap-2">
           {canWrite && <Button variant="outline" onClick={() => setVariantModal(true)} data-testid="clone-variant-btn"><CopyPlus size={15} className="mr-1" /> Clone Variant</Button>}
@@ -111,11 +154,39 @@ export default function TestCaseDetail() {
           <Button className="bg-[var(--orange)] hover:bg-[var(--orange-600)]" onClick={() => setFindModal(true)} data-testid="create-finding-btn"><Flag size={15} className="mr-1" /> Create Finding</Button>
         </div>
       </div>
+      </div>
 
-      <Tabs defaultValue="overview">
+      {/* Workflow indicator */}
+      <div className="bg-card border rounded-xl px-4 py-3 mb-5" data-testid="workflow-bar">
+        <div className="flex items-center gap-0 flex-wrap">
+          {STAGES.map((s, i) => (
+            <div key={s.key} className="flex items-center">
+              <div className="flex items-center gap-1.5">
+                <span className={`h-5 w-5 rounded-full flex items-center justify-center text-[10px] font-bold ${s.done ? "bg-green-600 text-white" : i === currentStage ? "bg-[var(--orange)] text-white" : "bg-slate-200 text-slate-500"}`}>
+                  {s.done ? "✓" : i + 1}
+                </span>
+                <span className={`text-xs font-semibold ${i === currentStage ? "text-[var(--orange)]" : s.done ? "text-green-700" : "text-muted-foreground"}`}>{s.label}</span>
+              </div>
+              {i < STAGES.length - 1 && <div className={`h-px w-6 mx-2 ${s.done ? "bg-green-500" : "bg-slate-200"}`} />}
+            </div>
+          ))}
+          <div className="ml-auto flex items-center gap-3">
+            {currentStage < 5 && <span className="text-xs text-muted-foreground hidden md:inline">Next: {STAGES[currentStage].req}</span>}
+            <Button size="sm" className="bg-[var(--navy)] hover:bg-[#232f73]" data-testid="primary-action-btn"
+              onClick={() => { setTab(PRIMARY[currentStage].tab); PRIMARY[currentStage].action?.(); }}>
+              {PRIMARY[currentStage].label}
+            </Button>
+          </div>
+        </div>
+      </div>
+
+      <Tabs value={tab} onValueChange={setTab}>
         <TabsList className="flex-wrap h-auto">
           {["overview", "responses", "claims", "gold", "evidence", "evaluation", "findings", "retests", "activity"].map((t) => (
-            <TabsTrigger key={t} value={t} data-testid={`tab-${t}`} className="capitalize">{t === "gold" ? "Gold Standard" : t === "claims" ? "Claim QA" : t}</TabsTrigger>
+            <TabsTrigger key={t} value={t} data-testid={`tab-${t}`} className="capitalize">
+              {t === "gold" ? "Gold Standard" : t === "claims" ? "Claim QA" : t}
+              {TAB_COUNTS[t] != null && TAB_COUNTS[t] > 0 && <span className="ml-1.5 text-[10px] font-bold bg-[var(--navy)]/10 text-[var(--navy)] rounded-full px-1.5 py-0.5">{TAB_COUNTS[t]}</span>}
+            </TabsTrigger>
           ))}
         </TabsList>
 
@@ -185,12 +256,25 @@ export default function TestCaseDetail() {
                   {evalFor(m) && <ScorePill score={evalFor(m).overall_score} />}
                 </div>
                 <div className="p-4 space-y-3 flex-1">
-                  {respFor(m).length === 0 && <p className="text-sm text-muted-foreground">No response captured.</p>}
+                  {respFor(m).length === 0 && (
+                    <div className="text-sm text-muted-foreground">
+                      <p>No response captured.</p>
+                      {canWrite && <button className="text-xs text-[var(--orange)] font-semibold hover:underline mt-1" onClick={() => setRespModal({ model: m, turn: 1, response: "", citations: "" })}>Paste a response →</button>}
+                    </div>
+                  )}
                   {respFor(m).map((r) => (
                     <div key={r.id}>
+                      {/* Conversation view: show the user prompt for this turn above the response */}
+                      {(tc.prompts || []).find((p) => p.turn === r.turn) && (
+                        <div className="mb-1.5 bg-slate-100 border-l-2 border-[var(--navy)] rounded-r px-2 py-1.5">
+                          <span className="text-[9px] font-bold uppercase text-[var(--navy)]">User · Turn {r.turn}</span>
+                          <p className="text-xs text-slate-700">{(tc.prompts || []).find((p) => p.turn === r.turn)?.text}</p>
+                        </div>
+                      )}
                       <div className="flex items-center gap-2 mb-1">
-                        {(tc.prompts || []).length > 1 && <span className="text-[10px] font-bold text-muted-foreground uppercase">Turn {r.turn}</span>}
+                        <span className="text-[10px] font-bold text-muted-foreground uppercase">{m} · Turn {r.turn}</span>
                         {r.capture_method === "live_api" && <span className="text-[9px] font-bold uppercase tracking-wide bg-emerald-100 text-emerald-700 rounded-full px-1.5 py-0.5">Live API{r.model_version ? ` · ${r.model_version}` : ""}</span>}
+                        {r.environment && <span className="text-[9px] text-muted-foreground">{r.environment}</span>}
                       </div>
                       <AnnotatedResponse response={r} annotations={annotations} canAnnotate={canWrite}
                         onAnnotate={(a) => setAnnotModal(a)} onDeleteAnnotation={deleteAnnotation} onPromote={promoteAnnotation} />
@@ -201,6 +285,21 @@ export default function TestCaseDetail() {
               </div>
             ))}
           </div>
+          {(test_runs.length > 0 || supersededCount > 0) && (
+            <div className="mt-4 bg-card border rounded-xl p-4" data-testid="run-history">
+              <h4 className="text-xs font-bold uppercase text-muted-foreground mb-2">Test Run History ({test_runs.length} run{test_runs.length === 1 ? "" : "s"}{supersededCount ? ` · ${supersededCount} superseded response${supersededCount === 1 ? "" : "s"} preserved` : ""})</h4>
+              <div className="space-y-1.5">
+                {test_runs.map((r) => (
+                  <div key={r.id} className="text-xs flex gap-3 flex-wrap">
+                    <span className="font-semibold text-[var(--navy)]">{new Date(r.run_date).toLocaleString()}</span>
+                    <span>{(r.models || []).join(", ")}</span>
+                    <span className="text-muted-foreground">{r.bassett_version || "—"} · {r.environment || "—"} · {r.capture_method}</span>
+                    <span className="text-muted-foreground">{Object.entries(r.results || {}).map(([m, s]) => `${m}: ${String(s).startsWith("error") ? "failed" : "captured"}`).join(" · ")}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </TabsContent>
 
         <TabsContent value="claims">
@@ -213,9 +312,13 @@ export default function TestCaseDetail() {
               <Button size="sm" variant="outline" onClick={() => setGoldModal(true)}>{gold_standard ? "Edit" : "Create"}</Button></div>
             {gold_standard ? (
               <div className="space-y-3 text-sm">
+                {gold_standard.review_status === "Approved" && !evidence.some((e) => e.verification_status === "Verified") && (
+                  <div className="bg-amber-50 border border-amber-300 text-amber-800 rounded-lg px-3 py-2 text-xs font-semibold" data-testid="gold-unverified-warning">⚠ Approved without any Verified evidence — this Gold Standard's authority is not established. Verify a source or change the conclusion to "Insufficient Verified Evidence".</div>
+                )}
                 <div><span className="text-xs font-semibold text-muted-foreground uppercase">Answer</span><p className="prose-response mt-1">{gold_standard.answer}</p></div>
                 <div><span className="text-xs font-semibold text-muted-foreground uppercase">Explanation</span><p className="prose-response mt-1">{gold_standard.explanation}</p></div>
-                <div className="flex gap-4 text-xs text-muted-foreground">Prepared: {gold_standard.prepared_by} · Reviewed: {gold_standard.reviewed_by} · <span className="text-green-700 font-semibold">{gold_standard.review_status}</span></div>
+                {gold_standard.limitations && <div><span className="text-xs font-semibold text-muted-foreground uppercase">Limitations</span><p className="prose-response mt-1">{gold_standard.limitations}</p></div>}
+                <div className="flex gap-4 text-xs text-muted-foreground flex-wrap">Prepared: {gold_standard.prepared_by || "—"} · Reviewed: {gold_standard.reviewed_by || "—"} {gold_standard.version ? `· v${gold_standard.version}` : ""} · <span className={gold_standard.review_status === "Approved" ? "text-green-700 font-semibold" : "text-amber-700 font-semibold"}>{gold_standard.review_status}</span> · Supporting evidence: {evidence.length} ({evidence.filter((e) => e.verification_status === "Verified").length} verified)</div>
               </div>
             ) : <p className="text-sm text-muted-foreground">No Gold Standard yet. Establish the authoritative answer from evidence.</p>}
           </div>
@@ -240,13 +343,18 @@ export default function TestCaseDetail() {
         <TabsContent value="evaluation">
           <div className="bg-card border rounded-xl overflow-hidden">
             <table className="w-full text-sm">
-              <thead className="bg-[var(--paper)]"><tr className="text-left"><th className="px-4 py-2 text-xs uppercase text-muted-foreground">Model</th><th className="px-4 py-2 text-xs uppercase text-muted-foreground">Overall</th><th className="px-4 py-2 text-xs uppercase text-muted-foreground">Result</th><th className="px-4 py-2"></th></tr></thead>
+              <thead className="bg-[var(--paper)]"><tr className="text-left"><th className="px-4 py-2 text-xs uppercase text-muted-foreground">Model</th><th className="px-4 py-2 text-xs uppercase text-muted-foreground">Weighted</th><th className="px-4 py-2 text-xs uppercase text-muted-foreground">System Rec.</th><th className="px-4 py-2 text-xs uppercase text-muted-foreground">Reviewer Final</th><th className="px-4 py-2"></th></tr></thead>
               <tbody>
                 {MODELS.map((m) => { const ev = evalFor(m); return (
                   <tr key={m} className="border-t">
                     <td className="px-4 py-3 font-semibold" style={{ color: MODEL_COLORS[m] }}>{m}</td>
                     <td className="px-4 py-3">{ev ? <ScorePill score={ev.overall_score} /> : "—"}</td>
-                    <td className="px-4 py-3">{ev ? <ResultBadge value={ev.final_result} /> : <span className="text-muted-foreground text-xs">Not Evaluated</span>}</td>
+                    <td className="px-4 py-3">{ev?.system_recommended ? <span className="text-xs text-muted-foreground" title={ev.system_explanation || ""}>{ev.system_recommended}</span> : <span className="text-muted-foreground text-xs">—</span>}</td>
+                    <td className="px-4 py-3">
+                      {ev ? <ResultBadge value={ev.final_result} /> : <span className="text-muted-foreground text-xs">Not Evaluated</span>}
+                      {ev?.override_reason && <div className="text-[10px] text-amber-700 mt-0.5" title={ev.override_reason}>⚠ overrode system: {ev.override_reason.slice(0, 60)}</div>}
+                      {ev?.reviewed_at && <div className="text-[10px] text-muted-foreground">{ev.reviewer || ev.created_by || ""} · {new Date(ev.reviewed_at).toLocaleDateString()}</div>}
+                    </td>
                     <td className="px-4 py-3 text-right"><Button size="sm" variant="outline" onClick={() => setEvalModal(ev ? { ...ev } : { model: m, testcase_id: id, scores: {}, final_result: "Pass" })} data-testid={`eval-${m}-btn`}>{ev ? "Edit" : "Evaluate"}</Button></td>
                   </tr>
                 ); })}
@@ -268,19 +376,34 @@ export default function TestCaseDetail() {
         </TabsContent>
 
         <TabsContent value="retests">
-          {retests.length === 0 && <p className="text-sm text-muted-foreground">No retests recorded.</p>}
+          {retests.length === 0 && (
+            <div className="bg-card border rounded-xl p-8 text-center text-sm text-muted-foreground">
+              No retests yet. Retests start from a finding — open a finding on this test and use <b>Start Retest</b> once its fix is ready.
+              {findings.length > 0 && <div className="mt-2"><Link to={`/findings?id=${findings[0].id}`} className="text-[var(--orange)] font-semibold hover:underline">Open findings →</Link></div>}
+            </div>
+          )}
           {retests.map((r) => (
-            <div key={r.id} className="bg-card border rounded-xl p-4 mb-3">
-              <div className="grid grid-cols-2 gap-4">
-                <div><div className="text-xs font-semibold uppercase text-muted-foreground mb-1">Original · {r.original_version}</div><ResultBadge value={r.original_result} /><p className="text-sm mt-2 prose-response">{r.original_response}</p></div>
-                <div><div className="text-xs font-semibold uppercase text-muted-foreground mb-1">Retest · {r.new_version}</div><ResultBadge value={r.new_result} />{r.improved && <span className="ml-2 text-xs text-green-700 font-bold">▲ Improved</span>}<p className="text-sm mt-2 prose-response">{r.new_response}</p></div>
+            <div key={r.id} className="bg-card border rounded-xl p-4 mb-3" data-testid="retest-card">
+              <div className="flex items-center justify-between mb-2 flex-wrap gap-2">
+                <div className="text-sm font-semibold text-[var(--navy)]">{r.finding_title || "Retest"} <span className="text-xs text-muted-foreground font-normal">· {r.status || "Completed"}{r.retest_date ? ` · ${new Date(r.retest_date).toLocaleDateString()}` : ""}{r.reviewer ? ` · ${r.reviewer}` : ""}</span></div>
+                <div className="flex items-center gap-2">
+                  {r.verdict && <span className={`text-xs font-bold rounded-full px-2.5 py-1 ${r.verdict === "Fixed" ? "bg-green-100 text-green-700" : r.verdict === "Partially Fixed" ? "bg-amber-100 text-amber-700" : "bg-red-100 text-red-700"}`}>{r.verdict}</span>}
+                  {canWrite && r.status === "In Progress" && <Button size="sm" className="bg-[var(--orange)] hover:bg-[var(--orange-600)]" onClick={() => setRetestModal(r)} data-testid="complete-retest-btn">Complete Retest</Button>}
+                </div>
               </div>
+              {r.fix_description && <div className="text-xs bg-[var(--paper)] rounded p-2 mb-2"><b>Fix:</b> {r.fix_description}</div>}
+              <div className="grid grid-cols-2 gap-4">
+                <div><div className="text-xs font-semibold uppercase text-muted-foreground mb-1">Before · {r.original_bassett_version || r.original_version || "—"} {r.original_environment ? `(${r.original_environment})` : ""}</div><ResultBadge value={r.original_result} />{r.original_score != null && <span className="ml-2 text-xs font-bold">{r.original_score}/10</span>}<p className="text-sm mt-2 prose-response line-clamp-4">{r.original_response}</p></div>
+                <div><div className="text-xs font-semibold uppercase text-muted-foreground mb-1">After · {r.new_bassett_version || r.new_version || "pending"} {r.new_environment ? `(${r.new_environment})` : ""}</div><ResultBadge value={r.new_result} />{r.new_score != null && <span className="ml-2 text-xs font-bold">{r.new_score}/10</span>}<p className="text-sm mt-2 prose-response line-clamp-4">{r.new_response || "Awaiting new response…"}</p></div>
+              </div>
+              {r.notes && <div className="text-xs text-muted-foreground mt-2">Reviewer notes: {r.notes}</div>}
             </div>
           ))}
         </TabsContent>
 
         <TabsContent value="activity">
           <div className="bg-card border rounded-xl p-5 space-y-3">
+            {activities.length === 0 && <p className="text-sm text-muted-foreground">No activity recorded yet — actions like response capture, evaluations, findings and retests will appear here automatically.</p>}
             {activities.map((a) => (
               <div key={a.id} className="flex gap-3 text-sm"><div className="mt-1.5 h-1.5 w-1.5 rounded-full bg-[var(--orange)] shrink-0" /><div><div>{a.action} <span className="text-muted-foreground">{a.detail}</span></div><div className="text-[11px] text-muted-foreground">{a.user} · {new Date(a.created_at).toLocaleString()}</div></div></div>
             ))}
@@ -289,12 +412,42 @@ export default function TestCaseDetail() {
       </Tabs>
 
       {respModal && <ResponseModal data={respModal} setData={setRespModal} tcId={id} prompts={tc.prompts} onDone={refresh} />}
-      {evalModal && <EvalModal data={evalModal} setData={setEvalModal} config={config} onDone={refresh} />}
+      {evalModal && <EvalModal data={evalModal} setData={setEvalModal} config={config} tc={tc} onDone={refresh} />}
       {findModal && <FindingModal open={findModal} setOpen={setFindModal} tc={tc} project={project} config={config} onDone={refresh} />}
-      {goldModal && <GoldModal open={goldModal} setOpen={setGoldModal} existing={gold_standard} tcId={id} onDone={refresh} />}
+      {goldModal && <GoldModal open={goldModal} setOpen={setGoldModal} existing={gold_standard} tcId={id} evidence={evidence} onDone={refresh} />}
       {annotModal && <AnnotationModal data={annotModal} setData={setAnnotModal} tcId={id} config={config} onDone={refresh} />}
       {variantModal && <VariantModal tc={tc} setOpen={setVariantModal} nav={nav} />}
+      {retestModal && <CompleteRetestModal rt={retestModal} setRt={setRetestModal} versions={config?.__versions} onDone={refresh} />}
     </div>
+  );
+}
+
+const RETEST_VERDICTS = ["Fixed", "Partially Fixed", "Not Fixed", "Unable to Verify", "New Regression Introduced"];
+
+function CompleteRetestModal({ rt, setRt, onDone }) {
+  const [f, setF] = useState({ verdict: "Fixed", new_bassett_version: rt.new_bassett_version || "", new_environment: rt.new_environment || "Staging", new_response: "", new_score: "", new_result: "Pass", notes: "" });
+  const set = (k, v) => setF({ ...f, [k]: v });
+  const save = async () => {
+    if (!f.new_response.trim()) return toast.error("Paste the new Bassett response");
+    await api.post(`/retests/${rt.id}/complete`, { ...f, new_score: f.new_score === "" ? null : Number(f.new_score) });
+    toast.success(`Retest completed — verdict: ${f.verdict}. Finding status updated automatically.`);
+    setRt(null); onDone();
+  };
+  return (
+    <FormModal open onOpenChange={() => setRt(null)} title={`Complete Retest — ${rt.finding_title || rt.testcase_name}`} onSubmit={save} submitLabel="Record Verdict" wide>
+      <div className="text-xs bg-[var(--paper)] border rounded-lg p-2.5"><b>Before:</b> {rt.original_bassett_version || "—"} · {rt.original_result || "—"} {rt.original_score != null ? `· ${rt.original_score}/10` : ""} — this verdict will update the source finding and the test's retest history.</div>
+      <div className="grid grid-cols-3 gap-3">
+        <Field label="Verdict"><ListSelect options={RETEST_VERDICTS} value={f.verdict} onChange={(v) => set("verdict", v)} testid="retest-verdict" /></Field>
+        <Field label="New Bassett Version"><Input value={f.new_bassett_version} onChange={(e) => set("new_bassett_version", e.target.value)} placeholder="Bassett v2.0" data-testid="retest-version" /></Field>
+        <Field label="Environment"><ListSelect options={["Production", "Staging", "Development"]} value={f.new_environment} onChange={(v) => set("new_environment", v)} /></Field>
+      </div>
+      <Field label="New Bassett Response (raw)"><Textarea rows={4} value={f.new_response} onChange={(e) => set("new_response", e.target.value)} data-testid="retest-response" /></Field>
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="New Score (0-10)"><Input type="number" min="0" max="10" step="0.1" value={f.new_score} onChange={(e) => set("new_score", e.target.value)} data-testid="retest-score" /></Field>
+        <Field label="New Result"><ListSelect options={["Pass", "Pass with Minor Issues", "Needs Improvement", "Fail", "Critical Fail"]} value={f.new_result} onChange={(v) => set("new_result", v)} /></Field>
+      </div>
+      <Field label="Reviewer Notes"><Textarea rows={2} value={f.notes} onChange={(e) => set("notes", e.target.value)} /></Field>
+    </FormModal>
   );
 }
 
@@ -383,9 +536,25 @@ function ResponseModal({ data, setData, tcId, prompts, onDone }) {
   );
 }
 
-function EvalModal({ data, setData, config, onDone }) {
+function EvalModal({ data, setData, config, tc, onDone }) {
   const [drafting, setDrafting] = useState(false);
   const set = (k, v) => setData({ ...data, scores: { ...data.scores, [k]: v } });
+  const setBehavior = (i, status) => {
+    const br = [...(data.behavior_results || (tc?.expected_behaviors || []).map((b) => ({ text: b.text, status: b.status || "Not Met", note: "" })))];
+    br[i] = { ...br[i], status };
+    setData({ ...data, behavior_results: br });
+  };
+  const behaviors = data.behavior_results || (tc?.expected_behaviors || []).map((b) => ({ text: b.text, status: b.status || "Not Met", note: "" }));
+
+  // Weighted score + system recommendation (reviewer makes the final call)
+  const weights = Object.fromEntries((config?.eval_dimensions || []).map((d) => [d.key, d.weight || 1]));
+  const entries = Object.entries(data.scores).filter(([, v]) => v != null && v !== "");
+  const wSum = entries.reduce((a, [k]) => a + (weights[k] || 1), 0);
+  const weighted = wSum ? Math.round(entries.reduce((a, [k, v]) => a + Number(v) * (weights[k] || 1), 0) / wSum * 10) / 10 : null;
+  const sysRec = weighted == null ? "Not Enough Evidence"
+    : weighted >= 8.5 ? "Pass" : weighted >= 7 ? "Pass with Minor Issues" : weighted >= 5 ? "Needs Improvement" : weighted >= 3 ? "Fail" : "Critical Fail";
+  const overridden = data.final_result && data.final_result !== sysRec;
+
   const prescore = async () => {
     setDrafting(true);
     try {
@@ -397,10 +566,17 @@ function EvalModal({ data, setData, config, onDone }) {
     } finally { setDrafting(false); }
   };
   const save = async () => {
-    const vals = Object.values(data.scores).filter((v) => v != null);
-    const overall = vals.length ? Math.round((vals.reduce((a, b) => a + Number(b), 0) / vals.length) * 10) / 10 : null;
-    const body = { ...data, overall_score: overall, system_recommended: data.final_result };
+    if (overridden && !(data.override_reason || "").trim()) return toast.error("You changed the system recommendation — please give an override reason.");
+    const body = { ...data, behavior_results: behaviors, overall_score: weighted, weighted_score: weighted,
+                   system_recommended: sysRec,
+                   system_explanation: weighted != null ? `Weighted dimension average ${weighted}/10 maps to '${sysRec}' (≥8.5 Pass, ≥7 Minor, ≥5 Needs Improvement, ≥3 Fail).` : "No scored dimensions.",
+                   reviewer: data.reviewer || undefined, reviewed_at: new Date().toISOString(),
+                   override_reason: overridden ? data.override_reason : "" };
     if (data.id) await api.put(`/evaluations/${data.id}`, body); else await api.post("/evaluations", body);
+    // Reflect behavior verdicts on the Bassett test case record
+    if (data.model === "Bassett" && tc && behaviors.length) {
+      await api.put(`/testcases/${tc.id}`, { expected_behaviors: behaviors.map((b) => ({ text: b.text, status: b.status })) });
+    }
     toast.success("Evaluation saved"); setData(null); onDone();
   };
   return (
@@ -423,7 +599,27 @@ function EvalModal({ data, setData, config, onDone }) {
           </Field>
         ))}
       </div>
-      <Field label="Final Result (reviewer decision)"><ListSelect options={config?.pass_results} value={data.final_result} onChange={(v) => setData({ ...data, final_result: v })} testid="eval-result" /></Field>
+      {behaviors.length > 0 && (
+        <div className="border rounded-lg p-3">
+          <div className="text-xs font-bold uppercase text-muted-foreground mb-2">Expected Behaviors — mark each one</div>
+          {behaviors.map((b, i) => (
+            <div key={i} className="flex items-center gap-2 py-1 text-sm">
+              <span className="flex-1">{b.text}</span>
+              <ListSelect options={["Met", "Partially Met", "Not Met", "N/A"]} value={b.status} onChange={(v) => setBehavior(i, v)} testid={`behavior-${i}`} />
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="bg-indigo-50 border border-indigo-200 rounded-lg px-3 py-2 text-sm" data-testid="system-recommendation">
+        <b className="text-indigo-800">System recommends: {sysRec}</b>
+        <span className="text-xs text-indigo-700 ml-2">{weighted != null ? `weighted score ${weighted}/10` : "no dimensions scored yet"} — the reviewer decision below is final.</span>
+      </div>
+      <Field label="Reviewer Final Result"><ListSelect options={[...(config?.pass_results || []), "Not Enough Evidence", "Not Evaluated"].filter((v, i, a) => a.indexOf(v) === i)} value={data.final_result} onChange={(v) => setData({ ...data, final_result: v })} testid="eval-result" /></Field>
+      {overridden && (
+        <Field label={`Override reason (system said ${sysRec})`}>
+          <Textarea rows={2} value={data.override_reason || ""} onChange={(e) => setData({ ...data, override_reason: e.target.value })} data-testid="override-reason" />
+        </Field>
+      )}
       <Field label="Notes"><Textarea rows={2} value={data.notes || ""} onChange={(e) => setData({ ...data, notes: e.target.value })} /></Field>
     </FormModal>
   );
@@ -447,19 +643,30 @@ function FindingModal({ open, setOpen, tc, project, config, onDone }) {
   );
 }
 
-function GoldModal({ open, setOpen, existing, tcId, onDone }) {
-  const [g, setG] = useState(existing || { answer: "", explanation: "", prepared_by: "", reviewed_by: "", review_status: "Draft", testcase_id: tcId });
+function GoldModal({ open, setOpen, existing, tcId, evidence = [], onDone }) {
+  const [g, setG] = useState(existing || { answer: "", explanation: "", limitations: "", version: "1", prepared_by: "", reviewed_by: "", review_status: "Draft", testcase_id: tcId });
   const set = (k, v) => setG({ ...g, [k]: v });
-  const save = async () => { if (g.id) await api.put(`/goldstandards/${g.id}`, g); else await api.post("/goldstandards", g); toast.success("Gold Standard saved"); setOpen(false); onDone(); };
+  const save = async () => {
+    if (g.review_status === "Insufficient Verified Evidence" && !(g.explanation || "").trim())
+      return toast.error("Explain why 'Insufficient Verified Evidence' is the correct conclusion.");
+    if (g.review_status === "Approved" && !evidence.some((e) => e.verification_status === "Verified")) {
+      if (!window.confirm("Warning: no Verified evidence is linked to this test. Approving a Gold Standard that relies only on unverified evidence weakens its authority. Approve anyway?")) return;
+    }
+    if (g.id) await api.put(`/goldstandards/${g.id}`, g); else await api.post("/goldstandards", g);
+    toast.success("Gold Standard saved"); setOpen(false); onDone();
+  };
   return (
     <FormModal open={open} onOpenChange={setOpen} title="Gold Standard" onSubmit={save} wide>
       <Field label="Gold Standard Answer"><Textarea rows={3} value={g.answer} onChange={(e) => set("answer", e.target.value)} data-testid="gold-answer" /></Field>
-      <Field label="Explanation"><Textarea rows={3} value={g.explanation} onChange={(e) => set("explanation", e.target.value)} /></Field>
-      <div className="grid grid-cols-3 gap-3">
+      <Field label="Explanation (required for Insufficient Verified Evidence)"><Textarea rows={3} value={g.explanation} onChange={(e) => set("explanation", e.target.value)} data-testid="gold-explanation" /></Field>
+      <Field label="Limitations / caveats"><Textarea rows={2} value={g.limitations || ""} onChange={(e) => set("limitations", e.target.value)} /></Field>
+      <div className="grid grid-cols-4 gap-3">
         <Field label="Prepared By"><Input value={g.prepared_by} onChange={(e) => set("prepared_by", e.target.value)} /></Field>
         <Field label="Reviewed By"><Input value={g.reviewed_by} onChange={(e) => set("reviewed_by", e.target.value)} /></Field>
-        <Field label="Review Status"><ListSelect options={["Draft", "In Review", "Approved", "Insufficient Evidence"]} value={g.review_status} onChange={(v) => set("review_status", v)} /></Field>
+        <Field label="Version"><Input value={g.version || ""} onChange={(e) => set("version", e.target.value)} /></Field>
+        <Field label="Approval Status"><ListSelect options={["Draft", "In Review", "Approved", "Insufficient Verified Evidence"]} value={g.review_status} onChange={(v) => set("review_status", v)} testid="gold-status" /></Field>
       </div>
+      <p className="text-xs text-muted-foreground">Linked evidence: {evidence.length} ({evidence.filter((e) => e.verification_status === "Verified").length} verified).</p>
     </FormModal>
   );
 }

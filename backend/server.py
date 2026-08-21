@@ -183,6 +183,7 @@ COLLECTIONS = {
     "annotations": "annotations",
     "claims": "claims",
     "calendar_events": "calendar_events",
+    "test_runs": "test_runs",
     "activities": "activities",
     "config": "config",
 }
@@ -279,10 +280,11 @@ async def testcase_full(id: str, user=Depends(get_current_user)):
     prop = await db.properties.find_one({"id": tc.get("property_id")}, {"_id": 0})
     variants = await db.testcases.find({"variant_of": id}, {"_id": 0, "id": 1, "name": 1, "status": 1, "created_at": 1}).to_list(50)
     parent = await db.testcases.find_one({"id": tc.get("variant_of")}, {"_id": 0, "id": 1, "name": 1}) if tc.get("variant_of") else None
+    test_runs = await db.test_runs.find({"testcase_id": id}, {"_id": 0}).sort("run_date", -1).to_list(50)
     return {"testcase": tc, "responses": responses, "gold_standard": gold, "evaluations": evals,
             "findings": findings, "retests": retests, "activities": activities, "evidence": evidence,
             "project": project, "municipality": muni, "property": prop, "annotations": annotations,
-            "claims": claims, "variants": variants, "parent": parent}
+            "claims": claims, "variants": variants, "parent": parent, "test_runs": test_runs}
 
 @api.get("/list/testcases-enriched")
 async def testcases_enriched(user=Depends(get_current_user)):
@@ -567,7 +569,9 @@ async def release_readiness(version: str, user=Depends(get_current_user)):
     failed_tests = [{"testcase_id": e["testcase_id"], "name": tcs.get(e["testcase_id"], {}).get("name", "?"),
                      "result": e.get("final_result"), "score": e.get("overall_score"),
                      "criticality": tcs.get(e["testcase_id"], {}).get("criticality")} for e in failed]
+    decision = await db.release_decisions.find_one({"version": version}, {"_id": 0})
     return {"version": version, "recommendation": recommendation, "reason": reason,
+            "decision": decision,
             "pass_rate": pass_rate, "avg_score": avg_score, "evaluated": evaluated,
             "passed": len(passed), "failed": len(failed), "critical_fail_evals": len(critical_fails),
             "open_findings": len(open_findings), "open_findings_version": len(version_findings),
@@ -663,14 +667,24 @@ async def run_models(id: str, body: Dict[str, Any], user=Depends(require_writer)
             return m, {"ok": False, "error": str(e)[:500]}
 
     results = dict(await asyncio.gather(*[run_one(m) for m in models]))
+    # Record this execution as a Test Run and PRESERVE prior responses (mark superseded, never delete)
+    run_doc = await crud_create("test_runs", {
+        "testcase_id": id, "run_date": now_iso(), "bassett_version": active_version,
+        "environment": integ.get("environment", "Production"), "models": models,
+        "model_config": {"chatgpt_model": chatgpt_model, "claude_model": claude_model, "bassett_api_url": bassett_url},
+        "capture_method": "live_api", "status": "Completed",
+        "results": {m: ("captured" if r["ok"] else f"error: {r.get('error', '')[:200]}") for m, r in results.items()},
+    }, user)
     for m, res in results.items():
         if not res["ok"]:
             continue
-        await db.responses.delete_many({"testcase_id": id, "model": m})
+        await db.responses.update_many({"testcase_id": id, "model": m, "superseded": {"$ne": True}},
+                                       {"$set": {"superseded": True}})
         for t in res["turns"]:
-            await db.responses.insert_one({"id": new_id(), "testcase_id": id, "model": m,
+            await db.responses.insert_one({"id": new_id(), "testcase_id": id, "model": m, "run_id": run_doc["id"],
                                            "model_version": res["model_version"], "turn": t["turn"],
                                            "response": t["text"], "citations": "", "capture_method": "live_api",
+                                           "superseded": False, "environment": run_doc["environment"],
                                            "created_at": now_iso(), "created_by": user["name"]})
         await log_activity("testcases", id, f"live run captured · {m}", user)
     captured = [m for m, r in results.items() if r["ok"]]
@@ -1177,6 +1191,152 @@ async def variant_comparison(id: str, user=Depends(get_current_user)):
     if best_id == worst_id:
         best_id = worst_id = None
     return {"root_id": root_id, "items": items, "best_id": best_id, "worst_id": worst_id}
+
+# ---------- Unified metrics service (single source of truth for all dashboards) ----------
+def _latest_per(evals, key):
+    latest = {}
+    for e in sorted(evals, key=lambda x: x.get("created_at", "")):
+        latest[key(e)] = e
+    return list(latest.values())
+
+@api.get("/metrics/summary")
+async def metrics_summary(user=Depends(get_current_user)):
+    tcs = await crud_list("testcases")
+    valid_ids = {t["id"] for t in tcs}
+    evals = [e for e in await crud_list("evaluations") if e["testcase_id"] in valid_ids]
+    findings = await crud_list("findings")
+    retests = await crud_list("retests")
+    runs = await crud_list("regression_runs")
+    active = await db.versions.find_one({"active": True}, {"_id": 0})
+    ver = active.get("name", "") if active else ""
+
+    def pack(subset, unit, definition):
+        p = [e for e in subset if e.get("final_result") in PASS_SET]
+        f = [e for e in subset if e.get("final_result") in FAIL_SET]
+        denom = len(p) + len(f)
+        return {"unit": unit, "passed": len(p), "failed": len(f), "evaluated": denom,
+                "pass_rate": round(len(p) / denom * 100, 1) if denom else None,
+                "label": f"{len(p)} of {denom} passed", "definition": definition}
+
+    # Latest Bassett evaluation per test case, current version, retests excluded
+    b_cur = _latest_per([e for e in evals if e.get("model") == "Bassett" and e.get("bassett_version") == ver],
+                        lambda e: e["testcase_id"])
+    # Latest Bassett evaluation per test case, any version
+    b_all = _latest_per([e for e in evals if e.get("model") == "Bassett"], lambda e: e["testcase_id"])
+    # Every model evaluation record (latest per testcase+model), all models mixed — labeled as such
+    m_all = _latest_per(evals, lambda e: (e["testcase_id"], e.get("model")))
+
+    scored = [e for e in b_all if e.get("overall_score") is not None]
+    open_f = [f for f in findings if f.get("developer_status") not in CLOSED_FINDING]
+    reg = sorted([r for r in runs if r.get("bassett_version") == ver], key=lambda r: r.get("run_date", ""))
+    reg = reg[-1] if reg else None
+
+    return {
+        "active_version": ver,
+        "test_cases": {"total": len(tcs), "unit": "test cases",
+                       "definition": "All test case definitions, any status, variants included."},
+        "bassett_current": pack(b_cur, "test cases (latest Bassett evaluation each)",
+                                f"Latest Bassett evaluation per test case for {ver or 'active version'}. Pass includes 'Pass with Minor Issues'. Retests and historical runs excluded. Unevaluated tests excluded from denominator."),
+        "bassett_all_versions": pack(b_all, "test cases (latest Bassett evaluation each)",
+                                     "Latest Bassett evaluation per test case across all Bassett versions. Pass includes 'Pass with Minor Issues'."),
+        "all_model_evaluations": pack(m_all, "model evaluations (Bassett + ChatGPT + Claude)",
+                                      "Latest evaluation per test case per model — mixes Bassett with benchmark models; do not read as Bassett quality."),
+        "bassett_avg_score": {"value": round(sum(e["overall_score"] for e in scored) / len(scored), 1) if scored else None,
+                              "unit": "avg overall score /10", "definition": f"Mean of latest Bassett evaluation scores per test case (all versions), n={len(scored)}."},
+        "findings": {"open": len(open_f), "open_critical": len([f for f in open_f if (f.get("criticality") or 0) >= 4]),
+                     "awaiting_fix": len([f for f in open_f if f.get("developer_status") in ("New", "Acknowledged", "Fix In Progress")]),
+                     "ready_for_retest": len([f for f in open_f if f.get("developer_status") == "Ready for Retest"]),
+                     "unit": "findings", "definition": "Findings not Fixed/Closed/Won't Fix/Duplicate."},
+        "retests": {"total": len(retests), "completed": len([r for r in retests if r.get("verdict")]),
+                    "unit": "retest executions"},
+        "regression_current": ({"version": ver, "passed": reg.get("passed", 0), "failed": reg.get("failed", 0),
+                                "newly_failing": reg.get("newly_failing", 0), "suite": reg.get("suite_name", ""),
+                                "label": f"Regression run for {ver}: {reg.get('passed', 0)} of {reg.get('passed', 0) + reg.get('failed', 0)} suite tests passed",
+                                "unit": "regression executions",
+                                "definition": "Most recent regression run for the active Bassett version; counts suite executions, not test case definitions."} if reg else None),
+    }
+
+# ---------- Finding → Retest workflow ----------
+RETEST_VERDICTS = ["Fixed", "Partially Fixed", "Not Fixed", "Unable to Verify", "New Regression Introduced"]
+VERDICT_TO_FINDING = {"Fixed": "Fixed", "Partially Fixed": "Fix In Progress", "Not Fixed": "Fix In Progress",
+                      "Unable to Verify": "Ready for Retest", "New Regression Introduced": "Reopened"}
+
+@api.post("/findings/{id}/start-retest")
+async def start_retest(id: str, body: Dict[str, Any], user=Depends(require_writer)):
+    f = await crud_get("findings", id)
+    tc = await db.testcases.find_one({"id": f.get("testcase_id")}, {"_id": 0})
+    # Prefer the response/evaluation from the finding's originating version so 'original' is accurate
+    ver = f.get("version_found", "")
+    orig_resp = await db.responses.find({"testcase_id": f.get("testcase_id"), "model": "Bassett",
+                                         "model_version": ver}, {"_id": 0}).sort("created_at", -1).to_list(1)
+    if not orig_resp:
+        orig_resp = await db.responses.find({"testcase_id": f.get("testcase_id"), "model": "Bassett"},
+                                            {"_id": 0}).sort("created_at", -1).to_list(1)
+    orig_eval = await db.evaluations.find({"testcase_id": f.get("testcase_id"), "model": "Bassett",
+                                           "bassett_version": ver}, {"_id": 0}).sort("created_at", -1).to_list(1)
+    if not orig_eval:
+        orig_eval = await db.evaluations.find({"testcase_id": f.get("testcase_id"), "model": "Bassett"},
+                                              {"_id": 0}).sort("created_at", -1).to_list(1)
+    doc = {"finding_id": id, "testcase_id": f.get("testcase_id"),
+           "finding_title": f.get("title", ""), "testcase_name": tc.get("name", "") if tc else "",
+           "original_bassett_version": f.get("version_found", ""), "original_environment": f.get("environment", "Production"),
+           "original_response": (orig_resp[0].get("response", "") if orig_resp else ""),
+           "original_score": (orig_eval[0].get("overall_score") if orig_eval else None),
+           "original_result": (orig_eval[0].get("final_result") if orig_eval else None),
+           "original_failure_modes": f.get("failure_modes", []),
+           "expected_corrected_behavior": body.get("expected_corrected_behavior", f.get("recommended_correction", "")),
+           "fix_description": body.get("fix_description", f.get("fix_description", "")),
+           "new_bassett_version": body.get("new_bassett_version", ""), "new_environment": body.get("new_environment", "Staging"),
+           "status": "In Progress", "verdict": None, "started_by": user["name"], "retest_date": None,
+           "new_response": "", "new_score": None, "new_result": None, "reviewer": "", "notes": ""}
+    created = await crud_create("retests", doc, user)
+    await db.findings.update_one({"id": id}, {"$set": {"retest_status": "In Progress", "updated_at": now_iso()}})
+    await log_activity("findings", id, "retest started", user, created["id"])
+    await log_activity("testcases", f.get("testcase_id"), "retest started", user, f.get("title", ""))
+    return created
+
+@api.post("/retests/{id}/complete")
+async def complete_retest(id: str, body: Dict[str, Any], user=Depends(require_writer)):
+    rt = await crud_get("retests", id)
+    verdict = body.get("verdict")
+    if verdict not in RETEST_VERDICTS:
+        raise HTTPException(400, f"verdict must be one of {RETEST_VERDICTS}")
+    upd = {"verdict": verdict, "status": "Completed", "retest_date": now_iso(), "reviewer": user["name"],
+           "new_response": body.get("new_response", ""), "new_score": body.get("new_score"),
+           "new_result": body.get("new_result"), "new_bassett_version": body.get("new_bassett_version", rt.get("new_bassett_version", "")),
+           "new_environment": body.get("new_environment", rt.get("new_environment", "")), "notes": body.get("notes", ""),
+           "updated_at": now_iso()}
+    await db.retests.update_one({"id": id}, {"$set": upd})
+    f_status = VERDICT_TO_FINDING[verdict]
+    fid = rt.get("finding_id")
+    if fid:
+        f = await db.findings.find_one({"id": fid}, {"_id": 0})
+        hist = (f.get("status_history") or []) + [{"from": f.get("developer_status"), "to": f_status,
+                                                  "by": user["name"], "at": now_iso(), "note": f"Retest verdict: {verdict}"}]
+        await db.findings.update_one({"id": fid}, {"$set": {"developer_status": f_status, "retest_status": verdict,
+                                                            "status_history": hist, "updated_at": now_iso()}})
+        await log_activity("findings", fid, f"retest completed · {verdict}", user)
+    await log_activity("testcases", rt.get("testcase_id"), f"retest completed · {verdict}", user, rt.get("finding_title", ""))
+    return {**rt, **upd}
+
+# ---------- Release readiness reviewer decision ----------
+@api.post("/release-readiness/decision")
+async def readiness_decision(body: Dict[str, Any], user=Depends(get_current_user)):
+    if user["role"] not in ("admin", "qa_manager"):
+        raise HTTPException(403, "Only Admin or QA Manager can record a release decision")
+    version = body.get("version")
+    decision = body.get("decision")
+    if decision not in ("GO", "CONDITIONAL", "NO-GO"):
+        raise HTTPException(400, "decision must be GO, CONDITIONAL or NO-GO")
+    doc = {"version": version, "decision": decision, "notes": body.get("notes", ""),
+           "decided_by": user["name"], "decided_at": now_iso()}
+    prev = await db.release_decisions.find_one({"version": version}, {"_id": 0})
+    if prev:
+        history = prev.get("decision_history", []) + [{k: prev.get(k) for k in ("decision", "notes", "decided_by", "decided_at")}]
+        doc["decision_history"] = history
+    await db.release_decisions.update_one({"version": version}, {"$set": doc}, upsert=True)
+    await log_activity("release", version, f"release decision · {decision}", user, body.get("notes", ""))
+    return doc
 
 # ---------- Seed ----------
 @api.post("/seed")

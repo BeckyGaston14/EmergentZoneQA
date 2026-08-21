@@ -68,6 +68,29 @@ Administrator, QA Manager, Tester, Developer/Product, Viewer (read-only).
 
 
 
+
+## Implemented (2026-02 session 2, batch 6 — Data Integrity Iteration) — tested 15/15 new + 102 regression green (iteration_6)
+User provided a 13-priority spec (trustworthy metrics, test runs, workflow, retest loop, reviewer control, evidence provenance, etc.). Implemented:
+- **P1 Metrics**: `GET /api/metrics/summary` = single source of truth; every metric carries unit/denominator/definition; cleaned 7 orphaned evals/responses/golds (+1 annotation) that inflated counts; Dashboard cards relabeled ("7 of 11 passed · latest eval per test", all-model bucket explicitly labeled mixed); hover definitions via title attr.
+- **P2 Test Runs (partial)**: `test_runs` collection; live runs create run records; old responses marked `superseded:true` (never deleted); Run History block on Responses tab; Responses tab shows only current responses.
+- **P3 Workspace**: workflow stepper (Setup→…→Complete) + context-sensitive primary action, tab count badges, sticky context bar (title/crit/status/version/env), Prev/Next test nav, activity + empty states everywhere.
+- **P4 Retest loop**: `POST /api/findings/{id}/start-retest` (captures original version-matched response/eval/failure modes) + `POST /api/retests/{id}/complete` (5 verdicts) auto-updates finding status/retest_status/status_history + activity on finding & test case. UI: Start Retest on Findings, Complete Retest modal on Retests tab. Seeded 'Ready for Retest' finding was consumed by acceptance test (now Fixed w/ Bassett v2.0 retest — intentional demo data).
+- **P5 Reviewer control**: EvalModal computes weighted score (config weights) + system recommendation (≥8.5 Pass / ≥7 Minor / ≥5 NI / ≥3 Fail bands), reviewer final result separate, override reason REQUIRED when differing, reviewer/reviewed_at stored; Evaluation tab shows Weighted/System Rec./Reviewer Final columns. Release Readiness: banner labeled "System Recommendation", admin/qa_manager Record Final Decision (GO/CONDITIONAL/NO-GO + notes, decision_history preserved) via `POST /api/release-readiness/decision`.
+- **P6 Gold/Evidence (partial)**: Gold Standard limitations/version fields, "Insufficient Verified Evidence" status (explanation required), confirm-warning before approving without Verified evidence, persistent warning banner, verified-evidence count display.
+- **P7 (partial)**: conversation view (user prompt interleaved above each response turn per model), environment/version shown per response, raw responses immutable.
+- **P8**: New Test form separates Test Purpose from Expected Behaviors; behaviors add/remove/reorder (▲▼); evaluation marks each behavior Met/Partially Met/Not Met/N/A (reflected on test case for Bassett).
+- **P9 (partial)**: Findings filters (status/criticality/type/retest status) + result count.
+- **P11**: verified clone inherits setup only (0 responses/evals/findings/retests), Draft shows "Not Evaluated".
+- **P12**: sidebar consolidated Work/Releases/Analytics/Reference Data/System; Calendar removed from nav (route /calendar still live).
+
+### NOT implemented from the 13-priority spec (declared partial/deferred):
+- P2: dashboards still read from latest-eval-per-testcase rather than first-class TestRun entities (manual paste doesn't create a run record yet).
+- P6: extended evidence schema fields (jurisdiction, issuing authority, superseded date, verified by/date, page number, conflicting evidence links, source URL) — evidence form unchanged.
+- P7: per-turn evaluation references; pre-run confirmation dialog for Run All Models.
+- P9: filters for failure mode/root cause/municipality/project/assignee/version/environment; due dates.
+- P10: operational regression suites (create/edit suites, initiate runs, per-result classification, baseline compare, promote fixed finding to regression test) — summaries remain read-only.
+- P13: assignments, threaded comments/@mentions, My Assignments page, Audit History admin page.
+
 ## Backlog / Remaining (P1/P2)
 - P1: User pastes Bassett API key in Admin → Integrations to activate Bassett live runs (only remaining step for feature 5).
 - P1: Saved views for other list pages (findings, municipalities).

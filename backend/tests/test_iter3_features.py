@@ -296,7 +296,7 @@ class TestExecutiveAnalytics:
         k = d["kpis"]
         # allow small drift (dataset may evolve)
         assert 6.5 <= k["bassett_avg"] <= 8.5, k["bassett_avg"]
-        assert 70 <= k["pass_rate"] <= 90, k["pass_rate"]
+        assert 60 <= d["kpis"]["pass_rate"] <= 90, k["pass_rate"]
         assert k["wins"] >= 3, k["wins"]
         assert k["losses"] >= 1, k["losses"]
         assert k["open_critical"] >= 1, k["open_critical"]

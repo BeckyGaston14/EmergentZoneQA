@@ -5,47 +5,46 @@ import { api } from "../lib/api";
 import {
   LayoutDashboard, FolderKanban, FlaskConical, Building2, MapPin, Columns3,
   Flag, RefreshCw, FileText, Star, BarChart3, Settings, LogOut, ShieldCheck, Search, Trophy, Rocket, Briefcase,
-  Swords, Grid3X3, CalendarDays,
+  Swords, Grid3X3,
 } from "lucide-react";
 import { Input } from "./ui/input";
 import { useState } from "react";
 
 const SECTIONS = [
   {
-    label: "Overview",
+    label: "Work",
     items: [
       { to: "/", label: "Dashboard", icon: LayoutDashboard, end: true },
-      { to: "/performance", label: "Bassett Performance", icon: Trophy },
       { to: "/projects", label: "Testing Projects", icon: FolderKanban, count: "active_projects" },
       { to: "/testcases", label: "Test Cases", icon: FlaskConical, count: "total_tests" },
-    ],
-  },
-  {
-    label: "Data",
-    items: [
-      { to: "/municipalities", label: "Municipalities", icon: Building2 },
-      { to: "/properties", label: "Properties", icon: MapPin },
-    ],
-  },
-  {
-    label: "Evaluation",
-    items: [
-      { to: "/comparison", label: "AI Comparison", icon: Columns3 },
       { to: "/findings", label: "Findings", icon: Flag, count: "open_findings" },
+    ],
+  },
+  {
+    label: "Releases",
+    items: [
       { to: "/regression", label: "Regression Testing", icon: RefreshCw },
-      { to: "/evidence", label: "Ordinance Evidence", icon: FileText },
-      { to: "/insights", label: "Competitive Insights", icon: Swords },
-      { to: "/coverage", label: "Test Coverage", icon: Grid3X3 },
       { to: "/release", label: "Release Readiness", icon: Rocket },
     ],
   },
   {
-    label: "Output",
+    label: "Analytics",
     items: [
-      { to: "/demos", label: "Demo Library", icon: Star, count: "demo_approved" },
-      { to: "/reports", label: "Reports", icon: BarChart3 },
-      { to: "/calendar", label: "Calendar", icon: CalendarDays },
+      { to: "/performance", label: "Bassett Performance", icon: Trophy },
+      { to: "/comparison", label: "AI Comparison", icon: Columns3 },
+      { to: "/insights", label: "Competitive Insights", icon: Swords },
+      { to: "/coverage", label: "Test Coverage", icon: Grid3X3 },
       { to: "/executive", label: "Executive Summary", icon: Briefcase },
+      { to: "/reports", label: "Reports", icon: BarChart3 },
+    ],
+  },
+  {
+    label: "Reference Data",
+    items: [
+      { to: "/municipalities", label: "Municipalities", icon: Building2 },
+      { to: "/properties", label: "Properties", icon: MapPin },
+      { to: "/evidence", label: "Ordinance Evidence", icon: FileText },
+      { to: "/demos", label: "Demo Library", icon: Star, count: "demo_approved" },
     ],
   },
   {

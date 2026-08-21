@@ -1,11 +1,46 @@
 import { useState, useEffect } from "react";
 import { Link } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
+import { useAuth } from "../lib/auth";
 import { useCollection } from "../lib/hooks";
 import { PageHeader, StatCard, CritBadge, ResultBadge } from "../components/shared";
 import { ListSelect } from "../components/forms";
+import { Button } from "../components/ui/button";
+import { Textarea } from "../components/ui/textarea";
+import { toast } from "sonner";
 import { Rocket, ShieldAlert, ShieldCheck, AlertTriangle, Percent, Gauge, Flag, TrendingDown, FlaskConical } from "lucide-react";
+
+function DecisionPanel({ version, onSaved }) {
+  const { user } = useAuth();
+  const [open, setOpen] = useState(false);
+  const [notes, setNotes] = useState("");
+  if (!user || !["admin", "qa_manager"].includes(user.role)) return null;
+  const record = async (decision) => {
+    try {
+      await api.post("/release-readiness/decision", { version, decision, notes });
+      toast.success(`Final decision recorded: ${decision}`);
+      setOpen(false); setNotes(""); onSaved();
+    } catch (e) { toast.error(e.response?.data?.detail || "Failed to record decision"); }
+  };
+  return (
+    <div className="shrink-0">
+      {!open ? (
+        <Button size="sm" variant="outline" className="bg-white/70" onClick={() => setOpen(true)} data-testid="record-decision-btn">Record Final Decision</Button>
+      ) : (
+        <div className="bg-white border rounded-xl p-3 w-64 space-y-2 shadow-lg">
+          <Textarea rows={2} placeholder="Decision notes…" value={notes} onChange={(e) => setNotes(e.target.value)} data-testid="decision-notes" />
+          <div className="flex gap-1.5">
+            <Button size="sm" className="bg-green-600 hover:bg-green-700 flex-1" onClick={() => record("GO")} data-testid="decision-go">GO</Button>
+            <Button size="sm" className="bg-amber-500 hover:bg-amber-600 flex-1" onClick={() => record("CONDITIONAL")}>COND.</Button>
+            <Button size="sm" className="bg-red-600 hover:bg-red-700 flex-1" onClick={() => record("NO-GO")}>NO-GO</Button>
+          </div>
+          <button className="text-xs text-muted-foreground hover:underline" onClick={() => setOpen(false)}>Cancel</button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 const REC_STYLE = {
   "GO": { bg: "#dcfce7", border: "#16a34a", color: "#166534", icon: ShieldCheck, label: "GO" },
@@ -16,6 +51,7 @@ const REC_STYLE = {
 export default function ReleaseReadiness() {
   const { data: versions = [] } = useCollection("versions");
   const [version, setVersion] = useState("");
+  const qcRef = useQueryClient();
 
   useEffect(() => {
     if (!version && versions.length) {
@@ -43,13 +79,22 @@ export default function ReleaseReadiness() {
       {isLoading && <div className="text-muted-foreground">Computing readiness…</div>}
       {r && style && (
         <>
+          {r.decision && (
+            <div className={`rounded-xl border-2 p-4 mb-4 ${r.decision.decision === "GO" ? "border-green-600 bg-green-50" : r.decision.decision === "NO-GO" ? "border-red-600 bg-red-50" : "border-amber-500 bg-amber-50"}`} data-testid="reviewer-decision-banner">
+              <div className="text-xs font-bold uppercase text-muted-foreground">Authorized Reviewer Final Decision</div>
+              <div className="font-display font-extrabold text-xl text-[var(--navy)]">{r.decision.decision === "CONDITIONAL" ? "CONDITIONAL GO" : r.decision.decision}</div>
+              <div className="text-xs text-muted-foreground">{r.decision.decided_by} · {new Date(r.decision.decided_at).toLocaleString()}{r.decision.notes ? ` — ${r.decision.notes}` : ""}</div>
+            </div>
+          )}
           <div className="rounded-xl border-2 p-6 mb-6 flex items-center gap-5" style={{ background: style.bg, borderColor: style.border }} data-testid="readiness-banner">
             <style.icon size={44} style={{ color: style.border }} />
-            <div>
+            <div className="flex-1">
+              <div className="text-[10px] font-bold uppercase tracking-wide" style={{ color: style.color }}>System Recommendation — final decision belongs to an authorized reviewer</div>
               <div className="font-display font-extrabold text-3xl" style={{ color: style.color }} data-testid="readiness-recommendation">{style.label}</div>
               <div className="text-sm mt-1" style={{ color: style.color }}>{r.reason}</div>
-              <div className="text-xs mt-1 opacity-70" style={{ color: style.color }}>{r.version} · {r.evaluated} evaluated Bassett tests</div>
+              <div className="text-xs mt-1 opacity-70" style={{ color: style.color }}>{r.version} · {r.evaluated} evaluated Bassett tests (latest evaluation per test case for this version; Pass includes "Pass with Minor Issues")</div>
             </div>
+            <DecisionPanel version={version} onSaved={() => qcRef.invalidateQueries({ queryKey: ["readiness", version] })} />
           </div>
 
           <div className="grid grid-cols-2 md:grid-cols-5 gap-3 mb-6">

@@ -9,10 +9,12 @@ import { Attachments } from "../components/Attachments";
 import { Button } from "../components/ui/button";
 import { Textarea } from "../components/ui/textarea";
 import { FormModal, Field, ListSelect } from "../components/forms";
-import { Columns3 } from "lucide-react";
+import { Input } from "../components/ui/input";
+import { Columns3, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 
 const STATUS_COLORS = { New: "#64748b", Confirmed: "#0ea5e9", "In Development": "#2f3f96", "Ready for Retest": "#f59e0b", Fixed: "#16a34a", Closed: "#334155", "Won't Fix": "#94a3b8" };
+const ALL = "__all";
 
 export default function Findings() {
   const [sp, setSp] = useSearchParams();
@@ -23,8 +25,24 @@ export default function Findings() {
   const { data: findings = [] } = useQuery({ queryKey: ["findings"], queryFn: async () => (await api.get("/findings")).data });
   const [sel, setSel] = useState(null);
   const [statusForm, setStatusForm] = useState(null);
+  const [retestForm, setRetestForm] = useState(null);
+  const [flt, setFlt] = useState({ status: ALL, criticality: ALL, type: ALL, retest: ALL, version: ALL });
 
   useEffect(() => { const id = sp.get("id"); if (id && findings.length) setSel(findings.find((f) => f.id === id)); }, [sp, findings]);
+
+  const startRetest = async () => {
+    const { data: rt } = await api.post(`/findings/${retestForm.id}/start-retest`, retestForm);
+    toast.success("Retest started — complete it from the test case's Retests tab");
+    setRetestForm(null); qc.invalidateQueries();
+    nav(`/testcases/${rt.testcase_id}`);
+  };
+
+  const shown = findings.filter((f) =>
+    (flt.status === ALL || f.developer_status === flt.status) &&
+    (flt.criticality === ALL || String(f.criticality) === flt.criticality) &&
+    (flt.type === ALL || f.finding_type === flt.type) &&
+    (flt.retest === ALL || (f.retest_status || "Pending") === flt.retest) &&
+    (flt.version === ALL || f.version_found === flt.version));
 
   const saveStatus = async () => {
     await api.post(`/findings/${statusForm.id}/status`, statusForm);
@@ -35,9 +53,20 @@ export default function Findings() {
   return (
     <div>
       <PageHeader title="Findings" subtitle="Issues & opportunities discovered during testing — linked to their test case and comparison." />
+      <div className="flex items-center gap-2 mb-3 flex-wrap" data-testid="findings-filter-bar">
+        {[["status", config?.finding_statuses, "All statuses"], ["criticality", ["1", "2", "3", "4", "5"], "All criticality"], ["type", config?.finding_types, "All types"], ["retest", ["Pending", "In Progress", "Fixed", "Partially Fixed", "Not Fixed"], "All retest states"]].map(([key, opts, label]) => (
+          <select key={key} value={flt[key]} onChange={(e) => setFlt({ ...flt, [key]: e.target.value })} data-testid={`filter-${key}`}
+            className="h-8 text-xs border rounded-lg px-2 bg-card text-[var(--navy)]">
+            <option value={ALL}>{label}</option>
+            {(opts || []).map((o) => <option key={o} value={o}>{key === "criticality" ? `Criticality ${o}` : o}</option>)}
+          </select>
+        ))}
+        <span className="text-xs text-muted-foreground ml-auto">{shown.length} of {findings.length} findings</span>
+      </div>
       <div className="grid lg:grid-cols-2 gap-4">
         <div className="space-y-2">
-          {findings.map((f) => (
+          {shown.length === 0 && <div className="bg-card border rounded-xl p-6 text-center text-sm text-muted-foreground">No findings match the current filters.</div>}
+          {shown.map((f) => (
             <div key={f.id} onClick={() => setSel(f)} data-testid="finding-row"
               className={`bg-card border rounded-xl p-4 cursor-pointer card-hover ${sel?.id === f.id ? "border-[var(--orange)] border-2" : ""}`}>
               <div className="flex items-center gap-2 mb-1"><CritBadge value={f.criticality} />
@@ -69,8 +98,15 @@ export default function Findings() {
                   <span className="text-xs font-semibold uppercase text-muted-foreground">Developer Workflow</span>
                   <Button size="sm" className="bg-[var(--orange)] hover:bg-[var(--orange-600)]" onClick={() => setStatusForm({ id: sel.id, status: sel.developer_status, root_cause: sel.root_cause, resolution: sel.resolution || "", note: "" })} data-testid="update-status-btn">Update Status</Button>
                 </div>
-                <div className="text-sm">Status: <b>{sel.developer_status}</b> · Retest: {sel.retest_status}</div>
+                <div className="text-sm">Status: <b>{sel.developer_status}</b> · Retest: {sel.retest_status || "Pending"}</div>
                 {sel.resolution && <p className="text-sm mt-1 prose-response bg-[var(--paper)] p-2 rounded">{sel.resolution}</p>}
+                {user && user.role !== "viewer" && !["Fixed", "Closed", "Won't Fix", "Duplicate"].includes(sel.developer_status) && sel.retest_status !== "In Progress" && (
+                  <Button size="sm" variant="outline" className="mt-2 border-[var(--orange)] text-[var(--orange)] hover:bg-orange-50"
+                    onClick={() => setRetestForm({ id: sel.id, fix_description: sel.resolution || "", expected_corrected_behavior: sel.recommended_correction || "", new_bassett_version: "" })} data-testid="start-retest-btn">
+                    <RefreshCw size={13} className="mr-1" /> Start Retest
+                  </Button>
+                )}
+                {sel.retest_status === "In Progress" && <div className="text-xs text-sky-700 font-semibold mt-2">Retest in progress — complete it on the test case's Retests tab.</div>}
               </div>
 
               {(sel.status_history || []).length > 0 && (
@@ -90,6 +126,15 @@ export default function Findings() {
           )}
         </div>
       </div>
+
+      {retestForm && (
+        <FormModal open onOpenChange={() => setRetestForm(null)} title="Start Retest" onSubmit={startRetest} submitLabel="Start Retest">
+          <p className="text-xs text-muted-foreground -mt-1">Captures the original failing context (version, response, evaluation, failure modes) and opens a retest on the source test case.</p>
+          <Field label="Fix Description"><Textarea rows={2} value={retestForm.fix_description} onChange={(e) => setRetestForm({ ...retestForm, fix_description: e.target.value })} data-testid="retest-fix-desc" /></Field>
+          <Field label="Expected Corrected Behavior"><Textarea rows={2} value={retestForm.expected_corrected_behavior} onChange={(e) => setRetestForm({ ...retestForm, expected_corrected_behavior: e.target.value })} /></Field>
+          <Field label="New Bassett Version (if known)"><Input value={retestForm.new_bassett_version} onChange={(e) => setRetestForm({ ...retestForm, new_bassett_version: e.target.value })} placeholder="Bassett v2.0" /></Field>
+        </FormModal>
+      )}
 
       {statusForm && (
         <FormModal open onOpenChange={() => setStatusForm(null)} title="Update Developer Status" onSubmit={saveStatus}>
