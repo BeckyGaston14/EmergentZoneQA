@@ -65,27 +65,50 @@ export function Properties() {
     ]} />;
 }
 
+const VS_STYLE = {
+  "Unverified": { bg: "#fff7ed", color: "#c2410c" }, "Verification in Progress": { bg: "#eff6ff", color: "#1d4ed8" },
+  "Verified": { bg: "#dcfce7", color: "#166534" }, "Superseded": { bg: "#f1f5f9", color: "#475569" },
+  "Conflicting": { bg: "#fef3c7", color: "#92400e" }, "Rejected": { bg: "#fee2e2", color: "#991b1b" },
+};
+export const VerificationBadge = ({ value }) => {
+  const s = VS_STYLE[value] || VS_STYLE.Unverified;
+  return <span className="text-xs font-semibold rounded-full px-2 py-0.5" style={{ background: s.bg, color: s.color }}>{value || "Unverified"}</span>;
+};
+
 export function Evidence() {
-  return <ResourceList title="Ordinance Evidence" subtitle="Authoritative zoning sources & Gold Standard evidence base." collection="evidence" attachable="evidence"
+  return <ResourceList title="Ordinance Evidence" subtitle="Authoritative zoning sources & Gold Standard evidence base — full provenance per record." collection="evidence" attachable="evidence"
     columns={[
       { key: "document_name", label: "Document", render: (r) => <span className="font-semibold text-[var(--navy)]">{r.document_name}</span> },
       { key: "doc_type", label: "Type" },
+      { key: "issuing_authority", label: "Issuing Authority", render: (r) => r.issuing_authority || "—" },
       { key: "citation", label: "Citation" },
-      { key: "verification_status", label: "Verification", render: (r) => {
-        const stale = r.verification_status === "Unverified";
-        return <span className={stale ? "text-orange-600 font-semibold" : "text-green-700"}>{r.verification_status}{stale ? " · verify" : ""}</span>;
-      } },
-      { key: "effective_date", label: "Effective" },
+      { key: "verification_status", label: "Verification", render: (r) => (
+        <span>
+          <VerificationBadge value={r.verification_status} />
+          {r.verified_by && <span className="text-[10px] text-muted-foreground block mt-0.5">{r.verified_by}{r.verified_date ? ` · ${r.verified_date}` : ""}</span>}
+        </span>
+      ) },
+      { key: "effective_date", label: "Effective", render: (r) => <span>{r.effective_date || "—"}{r.superseded_date && <span className="text-[10px] text-red-600 block">superseded {r.superseded_date}</span>}</span> },
+      { key: "conflicts_with", label: "Conflicts", render: (r) => r.conflicts_with ? <span className="text-amber-700 font-semibold text-xs">⚠ linked</span> : "—" },
     ]}
     fields={[
       { key: "document_name", label: "Document Name", col: 2 },
       { key: "municipality_id", label: "Municipality", type: "relation", collection: "municipalities", labelFn: (m) => `${m.name}, ${m.state}`, addFields: MUNI_ADD },
-      { key: "doc_type", label: "Document Type", type: "select", options: ["Ordinance Section", "Municipal Code", "Zoning Map", "Planned Development Ordinance", "Overlay", "Official Interpretation", "Municipal Correspondence", "Approval", "Property Document", "Other"] },
-      { key: "section", label: "Section" }, { key: "citation", label: "Citation" },
-      { key: "effective_date", label: "Effective Date", type: "date" }, { key: "source_url", label: "Source URL" },
-      { key: "verification_status", label: "Verification Status", type: "select", options: ["Unverified", "Tester Verified", "Expert Verified", "Municipality Confirmed", "Superseded"] },
+      { key: "doc_type", label: "Document Type / Source Type", type: "select", options: ["Ordinance Section", "Municipal Code", "Zoning Map", "Planned Development Ordinance", "Overlay", "Official Interpretation", "Municipal Correspondence", "Approval", "Property Document", "Other"] },
+      { key: "jurisdiction", label: "Jurisdiction (e.g. City of New York, State of MI)" },
+      { key: "issuing_authority", label: "Issuing Authority (e.g. Dept. of City Planning)" },
+      { key: "document_version", label: "Ordinance / Document Version" },
+      { key: "section", label: "Exact Section" },
+      { key: "page_number", label: "Page Number" },
+      { key: "citation", label: "Citation" },
+      { key: "effective_date", label: "Effective Date", type: "date" },
+      { key: "superseded_date", label: "Superseded Date (if replaced)", type: "date" },
+      { key: "source_url", label: "Source URL" },
+      { key: "verification_status", label: "Verification Status", type: "select", options: ["Unverified", "Verification in Progress", "Verified", "Superseded", "Conflicting", "Rejected"] },
       { key: "verified_by", label: "Verified By" },
-      { key: "relevant_text", label: "Relevant Text", type: "textarea", col: 2 },
+      { key: "verified_date", label: "Verified Date", type: "date" },
+      { key: "conflicts_with", label: "Conflicting Evidence (link)", type: "relation", collection: "evidence", labelFn: (e) => e.document_name },
+      { key: "relevant_text", label: "Extracted Source Text", type: "textarea", col: 2 },
       { key: "notes", label: "Notes", type: "textarea", col: 2 },
     ]} />;
 }

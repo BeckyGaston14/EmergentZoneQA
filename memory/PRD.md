@@ -83,6 +83,13 @@ User provided a 13-priority spec (trustworthy metrics, test runs, workflow, rete
 - **P11**: verified clone inherits setup only (0 responses/evals/findings/retests), Draft shows "Not Evaluated".
 - **P12**: sidebar consolidated Work/Releases/Analytics/Reference Data/System; Calendar removed from nav (route /calendar still live).
 
+
+## Implemented (2026-02 session 2, batch 7 — Evidence Provenance) — self-tested (UI E2E screenshots)
+- Evidence records extended: jurisdiction, issuing_authority, document_version, exact section, page_number, superseded_date, verified_by + verified_date, source_url, conflicts_with (relation link to another evidence record).
+- Verification statuses migrated to canonical set: Unverified / Verification in Progress / Verified / Superseded / Conflicting / Rejected (legacy "Tester/Expert Verified", "Municipality Confirmed" → Verified). VerificationBadge component (text + color, not color-alone).
+- Evidence list shows Issuing Authority, verification badge with verifier/date, superseded flag, conflict indicator; test case Evidence tab shows full provenance line + amber conflict-warning banner when conflicts_with set.
+- Seed evidence enriched with real provenance values; Sterling Heights record set to "Verification in Progress".
+
 ### NOT implemented from the 13-priority spec (declared partial/deferred):
 - P2: dashboards still read from latest-eval-per-testcase rather than first-class TestRun entities (manual paste doesn't create a run record yet).
 - P6: extended evidence schema fields (jurisdiction, issuing authority, superseded date, verified by/date, page number, conflicting evidence links, source URL) — evidence form unchanged.

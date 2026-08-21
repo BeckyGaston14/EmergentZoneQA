@@ -8,6 +8,7 @@ import { CritBadge, ResultBadge, ScorePill } from "../components/shared";
 import { AnnotatedResponse } from "../components/AnnotatedResponse";
 import { ClaimsPanel } from "../components/ClaimsPanel";
 import { Attachments } from "../components/Attachments";
+import { VerificationBadge } from "./Resources";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -329,8 +330,25 @@ export default function TestCaseDetail() {
             {evidence.length === 0 && <p className="text-sm text-muted-foreground">No evidence linked. Link from Ordinance Evidence.</p>}
             {evidence.map((e) => (
               <div key={e.id} className="bg-card border rounded-xl p-4">
-                <div className="flex items-center justify-between"><span className="font-semibold text-[var(--navy)]">{e.document_name}</span><span className="text-xs text-green-700 font-semibold">{e.verification_status}</span></div>
-                <div className="text-xs text-muted-foreground mt-0.5">{e.citation} · Effective {e.effective_date}</div>
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="font-semibold text-[var(--navy)]">{e.document_name}</span>
+                  <VerificationBadge value={e.verification_status} />
+                </div>
+                <div className="text-xs text-muted-foreground mt-1 flex flex-wrap gap-x-3 gap-y-0.5" data-testid="evidence-provenance">
+                  {e.jurisdiction && <span><b>Jurisdiction:</b> {e.jurisdiction}</span>}
+                  {e.issuing_authority && <span><b>Authority:</b> {e.issuing_authority}</span>}
+                  {e.document_version && <span><b>Version:</b> {e.document_version}</span>}
+                  <span>{e.citation}{e.section ? ` · ${e.section}` : ""}{e.page_number ? ` · p.${e.page_number}` : ""}</span>
+                  {e.effective_date && <span>Effective {e.effective_date}</span>}
+                  {e.superseded_date && <span className="text-red-600 font-semibold">Superseded {e.superseded_date}</span>}
+                  {e.verified_by && <span>Verified by {e.verified_by}{e.verified_date ? ` on ${e.verified_date}` : ""}</span>}
+                  {e.source_url && <a href={e.source_url} target="_blank" rel="noreferrer" className="text-[var(--orange)] font-semibold hover:underline">Source ↗</a>}
+                </div>
+                {e.conflicts_with && (
+                  <div className="mt-2 text-xs bg-amber-50 border border-amber-300 text-amber-800 rounded-lg px-2.5 py-1.5 font-semibold" data-testid="evidence-conflict-warning">
+                    ⚠ Conflicting evidence linked — reconcile before relying on this source for the Gold Standard.
+                  </div>
+                )}
                 <p className="text-sm mt-2 prose-response bg-[var(--paper)] rounded p-2">{e.relevant_text}</p>
                 <div className="mt-3 border-t pt-3">
                   <Attachments entityType="evidence" entityId={e.id} canWrite={canWrite} compact />
