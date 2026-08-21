@@ -344,6 +344,11 @@ export default function TestCaseDetail() {
                   {e.verified_by && <span>Verified by {e.verified_by}{e.verified_date ? ` on ${e.verified_date}` : ""}</span>}
                   {e.source_url && <a href={e.source_url} target="_blank" rel="noreferrer" className="text-[var(--orange)] font-semibold hover:underline">Source ↗</a>}
                 </div>
+                {e.freshness_warning && (
+                  <div className="mt-2 text-xs bg-red-50 border border-red-300 text-red-800 rounded-lg px-2.5 py-1.5 font-semibold" data-testid="evidence-freshness-warning">
+                    ⚠ STALE: {e.freshness_warning}
+                  </div>
+                )}
                 {e.conflicts_with && (
                   <div className="mt-2 text-xs bg-amber-50 border border-amber-300 text-amber-800 rounded-lg px-2.5 py-1.5 font-semibold" data-testid="evidence-conflict-warning">
                     ⚠ Conflicting evidence linked — reconcile before relying on this source for the Gold Standard.

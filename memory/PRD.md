@@ -90,6 +90,14 @@ User provided a 13-priority spec (trustworthy metrics, test runs, workflow, rete
 - Evidence list shows Issuing Authority, verification badge with verifier/date, superseded flag, conflict indicator; test case Evidence tab shows full provenance line + amber conflict-warning banner when conflicts_with set.
 - Seed evidence enriched with real provenance values; Sterling Heights record set to "Verification in Progress".
 
+## Implemented (2026-02 session 2, batch 8 — Evidence Freshness) — self-tested (curl + UI E2E screenshot)
+- Municipalities gained `latest_amendment_date` field (form + list column) — drives freshness flags.
+- Freshness rules: evidence is STALE if `superseded_date` set OR `effective_date < municipality.latest_amendment_date`.
+- Backend enriches `/api/testcases/{id}/full` evidence entries with `freshness_warning`; Evidence list computes flags client-side via munis map.
+- UI: red "⚠ STALE — Predates …" pill on Evidence list (data-testid evidence-stale-flag) + red banner on test case evidence cards (evidence-freshness-warning).
+- Demo: NYC latest amendment set to 2026-01-15 → NYC ZR §32-00 evidence (effective 2025-11-01) flagged in both places.
+
+
 ### NOT implemented from the 13-priority spec (declared partial/deferred):
 - P2: dashboards still read from latest-eval-per-testcase rather than first-class TestRun entities (manual paste doesn't create a run record yet).
 - P6: extended evidence schema fields (jurisdiction, issuing authority, superseded date, verified by/date, page number, conflicting evidence links, source URL) — evidence form unchanged.

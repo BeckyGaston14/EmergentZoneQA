@@ -275,6 +275,16 @@ async def testcase_full(id: str, user=Depends(get_current_user)):
     activities = await db.activities.find({"entity_id": id}, {"_id": 0}).sort("created_at", -1).to_list(200)
     evidence_ids = tc.get("evidence_ids", [])
     evidence = await db.evidence.find({"id": {"$in": evidence_ids}}, {"_id": 0}).to_list(200) if evidence_ids else []
+    # Freshness: flag evidence older than the municipality's latest known ordinance amendment
+    munis_map = {m["id"]: m for m in await crud_list("municipalities")}
+    for ev in evidence:
+        m = munis_map.get(ev.get("municipality_id"))
+        lad = (m or {}).get("latest_amendment_date")
+        eff = ev.get("effective_date")
+        if ev.get("superseded_date"):
+            ev["freshness_warning"] = f"Superseded on {ev['superseded_date']} — do not rely on this version."
+        elif lad and eff and eff < lad:
+            ev["freshness_warning"] = f"Predates {m['name']}'s latest known amendment ({lad}) — re-verify against the current ordinance."
     project = await db.projects.find_one({"id": tc.get("project_id")}, {"_id": 0})
     muni = await db.municipalities.find_one({"id": tc.get("municipality_id")}, {"_id": 0})
     prop = await db.properties.find_one({"id": tc.get("property_id")}, {"_id": 0})

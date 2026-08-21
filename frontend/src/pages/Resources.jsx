@@ -1,5 +1,6 @@
 import ResourceList from "../components/ResourceList";
 import { useNavigate } from "react-router-dom";
+import { useCollection } from "../lib/hooks";
 
 const MUNI_ADD = [{ key: "name", label: "Municipality" }, { key: "state", label: "State" }];
 
@@ -35,6 +36,7 @@ export function Municipalities() {
       { key: "state", label: "State" },
       { key: "county", label: "County" },
       { key: "primary_code", label: "Primary Code" },
+      { key: "latest_amendment_date", label: "Latest Amendment", render: (r) => r.latest_amendment_date || "—" },
       { key: "last_verified", label: "Last Verified" },
     ]}
     fields={[
@@ -43,6 +45,7 @@ export function Municipalities() {
       { key: "primary_code", label: "Primary Zoning Code", col: 2 },
       { key: "code_url", label: "Code URL" }, { key: "map_url", label: "Zoning Map URL" },
       { key: "code_effective_date", label: "Code Effective Date", type: "date" }, { key: "last_verified", label: "Last Verified Date", type: "date" },
+      { key: "latest_amendment_date", label: "Latest Known Amendment Date (drives evidence freshness flags)", type: "date" },
       { key: "notes", label: "Notes", type: "textarea", col: 2 },
     ]} />;
 }
@@ -76,6 +79,14 @@ export const VerificationBadge = ({ value }) => {
 };
 
 export function Evidence() {
+  const { data: munis = [] } = useCollection("municipalities");
+  const muniMap = Object.fromEntries(munis.map((m) => [m.id, m]));
+  const staleOf = (r) => {
+    if (r.superseded_date) return `Superseded ${r.superseded_date}`;
+    const lad = muniMap[r.municipality_id]?.latest_amendment_date;
+    if (lad && r.effective_date && r.effective_date < lad) return `Predates ${muniMap[r.municipality_id]?.name} amendment ${lad}`;
+    return null;
+  };
   return <ResourceList title="Ordinance Evidence" subtitle="Authoritative zoning sources & Gold Standard evidence base — full provenance per record." collection="evidence" attachable="evidence"
     columns={[
       { key: "document_name", label: "Document", render: (r) => <span className="font-semibold text-[var(--navy)]">{r.document_name}</span> },
@@ -88,7 +99,14 @@ export function Evidence() {
           {r.verified_by && <span className="text-[10px] text-muted-foreground block mt-0.5">{r.verified_by}{r.verified_date ? ` · ${r.verified_date}` : ""}</span>}
         </span>
       ) },
-      { key: "effective_date", label: "Effective", render: (r) => <span>{r.effective_date || "—"}{r.superseded_date && <span className="text-[10px] text-red-600 block">superseded {r.superseded_date}</span>}</span> },
+      { key: "effective_date", label: "Effective / Freshness", render: (r) => {
+        const stale = staleOf(r);
+        return (
+          <span>{r.effective_date || "—"}
+            {stale && <span className="block mt-0.5 text-[10px] font-bold text-red-700 bg-red-50 border border-red-200 rounded-full px-1.5 py-0.5 w-fit" data-testid="evidence-stale-flag">⚠ STALE — {stale}</span>}
+          </span>
+        );
+      } },
       { key: "conflicts_with", label: "Conflicts", render: (r) => r.conflicts_with ? <span className="text-amber-700 font-semibold text-xs">⚠ linked</span> : "—" },
     ]}
     fields={[
