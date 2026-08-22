@@ -136,8 +136,9 @@ class TestReleaseDecisionOverride:
         assert r.status_code == 400
 
     def test_valid_override_accepted(self, auth_client):
+        # Uses a synthetic version so repeated test runs never overwrite the real v1.9 decision record.
         r = auth_client.post(f"{BASE}/api/release-readiness/decision", json={
-            "version": "Bassett v1.9", "decision": "GO",
+            "version": "Bassett vTEST-decision", "decision": "GO",
             "notes": "TEST_iter7 override — proper rationale exceeding 20 chars, risk understood",
             "override": True, "risk_accepted": True
         })
@@ -145,16 +146,20 @@ class TestReleaseDecisionOverride:
         body = r.json()
         assert body.get("override") is True
         assert body.get("risk_accepted") is True
+        assert body.get("snapshot", {}).get("blockers") is not None
 
     def test_readiness_reflects_override_decision(self, auth_client):
-        r = auth_client.get(f"{BASE}/api/release-readiness?version=Bassett v1.9")
+        r = auth_client.get(f"{BASE}/api/release-readiness?version=Bassett vTEST-decision")
         assert r.status_code == 200
         rr = r.json()
-        assert rr.get("recommendation") == "NO-GO"
         d = rr.get("decision")
         assert d is not None, "Decision should be persisted"
         assert d.get("decision") == "GO"
         assert d.get("override") is True
+        # The real v1.9 readiness still recommends NO-GO with a persisted decision
+        v19 = auth_client.get(f"{BASE}/api/release-readiness?version=Bassett v1.9").json()
+        assert v19.get("recommendation") == "NO-GO"
+        assert v19.get("decision") is not None
 
 
 # --------------------- Issue 5: projects show version name (no raw UUIDs) --------------------- #

@@ -195,12 +195,11 @@ class TestFindingRetestLoop:
 # ============ P5: release readiness decision ============
 class TestReleaseDecision:
     def test_admin_can_record_decision(self, admin_headers):
-        # get active version from metrics
-        m = requests.get(f"{BASE_URL}/api/metrics/summary", headers=admin_headers).json()
-        version = m["active_version"] or "Bassett v1.9"
+        # Synthetic version — never overwrites the real v1.9 decision record
+        version = "Bassett vTEST-decision"
         r = requests.post(f"{BASE_URL}/api/release-readiness/decision",
                           json={"version": version, "decision": "GO",
-                                "notes": "iter6 test decision — structured rationale exceeding twenty characters for override compliance",
+                                "notes": "TEST_iter6 decision — structured rationale exceeding twenty characters for override compliance",
                                 "risk_accepted": True},
                           headers=admin_headers, timeout=30)
         assert r.status_code == 200, r.text

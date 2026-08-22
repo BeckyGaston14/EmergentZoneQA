@@ -22,6 +22,7 @@ import CalendarPage from "@/pages/CalendarPage";
 import Demos from "@/pages/Demos";
 import Reports from "@/pages/Reports";
 import Admin from "@/pages/Admin";
+import DataIntegrity from "@/pages/DataIntegrity";
 import { Projects, Municipalities, Properties, Evidence } from "@/pages/Resources";
 
 function Protected({ children }) {
@@ -59,6 +60,7 @@ function AppRouter() {
       <Route path="/demos" element={<Protected><Demos /></Protected>} />
       <Route path="/reports" element={<Protected><Reports /></Protected>} />
       <Route path="/admin" element={<Protected><Admin /></Protected>} />
+      <Route path="/integrity" element={<Protected><DataIntegrity /></Protected>} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );

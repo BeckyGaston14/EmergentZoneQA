@@ -334,7 +334,7 @@ export default function TestCaseDetail() {
                 <div><span className="text-xs font-semibold text-muted-foreground uppercase">Answer</span><p className="prose-response mt-1">{gold_standard.answer}</p></div>
                 <div><span className="text-xs font-semibold text-muted-foreground uppercase">Explanation</span><p className="prose-response mt-1">{gold_standard.explanation}</p></div>
                 {gold_standard.limitations && <div><span className="text-xs font-semibold text-muted-foreground uppercase">Limitations</span><p className="prose-response mt-1">{gold_standard.limitations}</p></div>}
-                <div className="flex gap-4 text-xs text-muted-foreground flex-wrap">Prepared: {gold_standard.prepared_by || "—"} · Reviewed: {gold_standard.reviewed_by || "—"} {gold_standard.version ? `· v${gold_standard.version}` : ""} · <span className={gold_standard.review_status === "Approved" ? "text-green-700 font-semibold" : "text-amber-700 font-semibold"}>{gold_standard.review_status}</span> · Supporting evidence: {evidence.length} ({evidence.filter((e) => e.verification_status === "Verified").length} verified)</div>
+                <div className="flex gap-4 text-xs text-muted-foreground flex-wrap">Prepared: {gold_standard.prepared_by || "—"} · Reviewed: {gold_standard.reviewed_by || "—"} {gold_standard.version ? `· v${gold_standard.version}` : ""} · <span className={gold_standard.review_status === "Approved" ? (data.gold_stale ? "text-amber-700 font-semibold" : "text-green-700 font-semibold") : "text-amber-700 font-semibold"} data-testid="gold-status-label">{gold_standard.review_status === "Approved" && data.gold_stale ? "Approved — Reverification Required" : gold_standard.review_status}</span> · Supporting evidence: {evidence.length} ({evidence.filter((e) => e.verification_status === "Verified").length} verified)</div>
               </div>
             ) : <p className="text-sm text-muted-foreground">No Gold Standard yet. Establish the authoritative answer from evidence.</p>}
           </div>
@@ -379,6 +379,11 @@ export default function TestCaseDetail() {
         </TabsContent>
 
         <TabsContent value="evaluation">
+          {data.gold_stale && (
+            <div className="bg-amber-50 border border-amber-300 text-amber-800 rounded-xl px-4 py-2.5 mb-3 text-sm" data-testid="eval-gold-stale-warning">
+              ⚠ <b>Gold Standard authority under review</b> — supporting evidence is stale ({(data.gold_stale_evidence || []).join("; ")}). Evaluations remain historically valid but should be re-verified against the current ordinance.
+            </div>
+          )}
           <div className="bg-card border rounded-xl overflow-hidden">
             <table className="w-full text-sm">
               <thead className="bg-[var(--paper)]"><tr className="text-left"><th className="px-4 py-2 text-xs uppercase text-muted-foreground">Model</th><th className="px-4 py-2 text-xs uppercase text-muted-foreground">Weighted</th><th className="px-4 py-2 text-xs uppercase text-muted-foreground">System Rec.</th><th className="px-4 py-2 text-xs uppercase text-muted-foreground">Reviewer Final</th><th className="px-4 py-2"></th></tr></thead>

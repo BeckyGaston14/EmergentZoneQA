@@ -114,8 +114,8 @@ export default function Regression() {
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
           <StatCard label={`Passed (${latest.bassett_version})`} value={latest.passed} accent="#16a34a" icon={CheckCircle2} testid="stat-passed" />
           <StatCard label="Failed" value={latest.failed} accent="#dc2626" icon={XCircle} testid="stat-failed" />
-          <StatCard label="Improved vs Baseline" value={latest.improved} accent="#2f3f96" icon={TrendingUp} testid="stat-improved" />
-          <StatCard label="New Regressions" value={latest.newly_failing} accent="#f47b20" icon={TrendingDown} testid="stat-regressions" />
+          <StatCard label="Improved vs Baseline" value={latest.improved == null ? "N/A" : latest.improved} sub={latest.improved == null ? "no baseline selected" : undefined} accent="#2f3f96" icon={TrendingUp} testid="stat-improved" />
+          <StatCard label="New Regressions" value={latest.newly_failing == null ? "N/A" : latest.newly_failing} sub={latest.newly_failing == null ? "no baseline selected" : undefined} accent="#f47b20" icon={TrendingDown} testid="stat-regressions" />
         </div>
       )}
 
@@ -187,6 +187,11 @@ export default function Regression() {
       {runForm && (
         <FormModal open onOpenChange={() => setRunForm(null)} title={`Run Suite: ${runForm.suite.name}`} onSubmit={executeRun} submitLabel={running ? "Executing…" : "Execute Suite"}>
           <p className="text-xs text-muted-foreground -mt-1">Snapshots the latest Bassett evaluation of each of the {(runForm.suite.testcase_ids || []).length} tests and compares against the baseline. The run is locked once recorded.</p>
+          {suiteRuns(runForm.suite.id).length === 0 && (
+            <div className="text-xs bg-amber-50 border border-amber-300 text-amber-800 rounded-lg p-2" data-testid="no-baseline-warning">
+              No baseline run exists for this suite yet — Improved / Regressed / Newly Failing / Fixed will be recorded as <b>N/A</b> (not 0) for this first snapshot run.
+            </div>
+          )}
           <Field label="Bassett Version"><ListSelect options={versions.map((v) => v.name)} value={runForm.bassett_version} onChange={(v) => setRunForm({ ...runForm, bassett_version: v })} placeholder="Select version" testid="run-version-select" /></Field>
           <Field label="Environment"><ListSelect options={["Production", "Staging", "Development"]} value={runForm.environment} onChange={(v) => setRunForm({ ...runForm, environment: v })} /></Field>
           <Field label="Baseline Run (defaults to latest snapshot)">
@@ -218,8 +223,8 @@ function RunRow({ r, expanded, onToggle }) {
         <td className="px-4 py-3">{r.total}</td>
         <td className="px-4 py-3 text-green-700 font-semibold">{r.passed}</td>
         <td className="px-4 py-3 text-red-600 font-semibold">{r.failed}</td>
-        <td className="px-4 py-3">{r.improved}</td>
-        <td className="px-4 py-3 text-orange-600 font-semibold">{r.worsened}</td>
+        <td className="px-4 py-3">{r.results && r.improved == null ? <span className="text-xs text-muted-foreground" title="No baseline selected — comparison not computable">N/A</span> : r.improved}</td>
+        <td className="px-4 py-3 text-orange-600 font-semibold">{r.results && r.worsened == null ? <span className="text-xs text-muted-foreground font-normal" title="No baseline selected — comparison not computable">N/A</span> : r.worsened}</td>
         <td className="px-4 py-3 text-xs text-muted-foreground">{r.baseline_version || (r.results ? "—" : "legacy")}</td>
       </tr>
       {expanded && <tr><td colSpan={10} className="p-0 border-t"><RunDetail run={r} /></td></tr>}

@@ -66,3 +66,38 @@ export function PageHeader({ title, subtitle, children }) {
     </div>
   );
 }
+
+// Recharts custom tick: wraps long category labels onto up to two lines instead of truncating.
+export function WrapTick({ x, y, payload, width = 150, fontSize = 10 }) {
+  const label = String(payload?.value ?? "");
+  const maxChars = Math.max(10, Math.floor(width / (fontSize * 0.58)));
+  let lines = [label];
+  if (label.length > maxChars) {
+    const words = label.split(" ");
+    let l1 = "", l2 = "";
+    for (const w of words) {
+      if ((l1 + " " + w).trim().length <= maxChars && !l2) l1 = (l1 + " " + w).trim();
+      else l2 = (l2 + " " + w).trim();
+    }
+    if (l2.length > maxChars) l2 = l2.slice(0, maxChars - 1) + "…";
+    lines = [l1, l2];
+  }
+  return (
+    <text x={x} y={y} textAnchor="end" fill="#64748b" fontSize={fontSize} aria-label={label}>
+      {lines.map((l, i) => (
+        <tspan key={i} x={x} dy={i === 0 ? (lines.length > 1 ? "-0.2em" : "0.32em") : "1.1em"}>{l}</tspan>
+      ))}
+    </text>
+  );
+}
+
+// Screen-reader-accessible table alternative for charts (visually hidden, keyboard/AT reachable).
+export function SrTable({ caption, columns, rows }) {
+  return (
+    <table className="sr-only">
+      <caption>{caption}</caption>
+      <thead><tr>{columns.map((c) => <th key={c} scope="col">{c}</th>)}</tr></thead>
+      <tbody>{rows.map((r, i) => <tr key={i}>{r.map((cell, j) => <td key={j}>{cell}</td>)}</tr>)}</tbody>
+    </table>
+  );
+}

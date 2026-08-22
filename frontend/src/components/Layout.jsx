@@ -51,6 +51,7 @@ const SECTIONS = [
     label: "System",
     items: [
       { to: "/admin", label: "Administration", icon: Settings },
+      { to: "/integrity", label: "Data Integrity", icon: ShieldCheck, adminOnly: true },
     ],
   },
 ];
@@ -79,6 +80,7 @@ export default function Layout({ children }) {
               <div className="px-3 pb-1.5 text-[10px] font-bold tracking-[0.12em] uppercase text-white/40">{sec.label}</div>
               <div className="space-y-0.5">
                 {sec.items.map((n) => {
+                  if (n.adminOnly && !["admin", "qa_manager"].includes(user?.role)) return null;
                   const count = n.count && stats ? stats[n.count] : null;
                   return (
                     <NavLink key={n.to} to={n.to} end={n.end} data-testid={`nav-${n.label.toLowerCase().replace(/[^a-z]+/g, "-")}`}

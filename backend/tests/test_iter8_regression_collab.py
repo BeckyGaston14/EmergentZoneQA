@@ -159,7 +159,7 @@ class TestComments:
         assert r.status_code == 404
 
     def test_list_comments_for_entity(self, auth_client, base_url, tc_id):
-        r = auth_client.get(f"{base_url}/api/comments/{tc_id}")
+        r = auth_client.get(f"{base_url}/api/comments/{tc_id}", params={"include_test_data": "true"})
         assert r.status_code == 200
         ids = {c["id"] for c in r.json()}
         assert {pytest.iter8_comment_id, pytest.iter8_reply_id, pytest.iter8_nested_id} <= ids
@@ -167,7 +167,7 @@ class TestComments:
     def test_soft_delete_preserves_thread(self, auth_client, base_url, tc_id):
         r = auth_client.delete(f"{base_url}/api/comments/{pytest.iter8_comment_id}")
         assert r.status_code == 200
-        comments = auth_client.get(f"{base_url}/api/comments/{tc_id}").json()
+        comments = auth_client.get(f"{base_url}/api/comments/{tc_id}", params={"include_test_data": "true"}).json()
         parent = next(c for c in comments if c["id"] == pytest.iter8_comment_id)
         assert parent["deleted"] is True and parent["text"] == ""
         # replies survive

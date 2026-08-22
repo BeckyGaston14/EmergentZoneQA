@@ -1,7 +1,8 @@
 import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../lib/api";
-import { PageHeader, StatCard } from "../components/shared";
+import { PageHeader, StatCard, WrapTick, SrTable } from "../components/shared";
+import { fmtPts, fmtScore, plural } from "../lib/format";
 import { Button } from "../components/ui/button";
 import { Target, Percent, Trophy, AlertTriangle, TrendingUp, FileDown, Loader2 } from "lucide-react";
 import { LineChart, Line, BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Legend, Cell, CartesianGrid } from "recharts";
@@ -44,16 +45,19 @@ export default function Executive() {
 
   const takeaways = [
     edge >= 0
-      ? `Bassett outscores the benchmark models by ${edge} points on average (${k.bassett_avg} vs ${k.benchmark_avg} / 10).`
-      : `Bassett trails the benchmark models by ${Math.abs(edge)} points on average (${k.bassett_avg} vs ${k.benchmark_avg} / 10).`,
-    `Pass rate stands at ${k.pass_rate}% across ${k.total_evaluated} evaluated tests.`,
-    `Head-to-head: Bassett won ${k.wins} test${k.wins === 1 ? "" : "s"} outright against ChatGPT & Claude and lost ${k.losses}.`,
+      ? `Bassett outscores the benchmark models by ${fmtPts(edge)} on average (${fmtScore(k.bassett_avg)} vs ${fmtScore(k.benchmark_avg)} / 10).`
+      : `Bassett trails the benchmark models by ${fmtPts(edge)} on average (${fmtScore(k.bassett_avg)} vs ${fmtScore(k.benchmark_avg)} / 10).`,
+    `Pass rate stands at ${k.pass_rate}% across ${plural(k.total_evaluated, "evaluated test")}.`,
+    `Head-to-head: Bassett won ${plural(k.wins, "test")} outright against ChatGPT & Claude and lost ${k.losses}.`,
     strongest && weakest && strongest !== weakest
-      ? `Strongest category: ${strongest.category} (${strongest.avg_score}/10). Weakest: ${weakest.category} (${weakest.avg_score}/10).`
+      ? `Strongest category: ${strongest.category} (${fmtScore(strongest.avg_score)}/10). Weakest: ${weakest.category} (${fmtScore(weakest.avg_score)}/10).`
       : null,
     k.open_critical > 0
-      ? `${k.open_critical} open critical finding${k.open_critical === 1 ? "" : "s"} require${k.open_critical === 1 ? "s" : ""} resolution before the next release.`
+      ? `${plural(k.open_critical, "open critical finding")} require${k.open_critical === 1 ? "s" : ""} resolution before the next release.`
       : `No open critical findings — quality risk is currently low.`,
+    (d.stale_gold_tests || []).length > 0
+      ? `Reverification required: ${plural(d.stale_gold_tests.length, "evaluated test relies", "evaluated tests rely")} on a Gold Standard whose supporting evidence is stale (${d.stale_gold_tests.map((t) => t.name).slice(0, 3).join("; ")}).`
+      : null,
   ].filter(Boolean);
 
   return (
@@ -102,30 +106,32 @@ export default function Executive() {
         <div className="bg-card border rounded-xl p-5">
           <h3 className="font-semibold font-display text-[var(--navy)] mb-3">Top Failure Modes (all findings)</h3>
           {failure_modes.length === 0 ? <p className="text-sm text-muted-foreground">No failure modes recorded yet.</p> : (
-            <ResponsiveContainer width="100%" height={280}>
+            <ResponsiveContainer width="100%" height={Math.max(280, failure_modes.length * 44)}>
               <BarChart data={failure_modes} layout="vertical" margin={{ left: 20 }}>
                 <XAxis type="number" allowDecimals={false} tick={{ fontSize: 11 }} />
-                <YAxis type="category" dataKey="mode" width={160} tick={{ fontSize: 10 }} tickFormatter={(v) => (v && v.length > 22 ? v.slice(0, 21) + "…" : v)} interval={0} />
+                <YAxis type="category" dataKey="mode" width={170} tick={<WrapTick width={165} />} interval={0} />
                 <Tooltip />
                 <Bar dataKey="count" radius={[0, 6, 6, 0]} fill="#dc2626" />
               </BarChart>
             </ResponsiveContainer>
           )}
+          {failure_modes.length > 0 && <SrTable caption="Top failure modes across findings" columns={["Failure mode", "Count"]} rows={failure_modes.map((f) => [f.mode, f.count])} />}
         </div>
       </div>
 
       <div className="bg-card border rounded-xl p-5 mt-4">
         <h3 className="font-semibold font-display text-[var(--navy)] mb-3">Bassett Category Performance</h3>
-        <ResponsiveContainer width="100%" height={Math.max(180, categories.length * 34)}>
+        <ResponsiveContainer width="100%" height={Math.max(200, categories.length * 44)}>
           <BarChart data={categories} layout="vertical" margin={{ left: 20 }}>
             <XAxis type="number" domain={[0, 10]} tick={{ fontSize: 11 }} />
-            <YAxis type="category" dataKey="category" width={200} tick={{ fontSize: 10 }} tickFormatter={(v) => (v && v.length > 28 ? v.slice(0, 27) + "…" : v)} interval={0} />
-            <Tooltip />
+            <YAxis type="category" dataKey="category" width={200} tick={<WrapTick width={195} />} interval={0} />
+            <Tooltip formatter={(v) => [fmtScore(v), "Avg score"]} />
             <Bar dataKey="avg_score" radius={[0, 6, 6, 0]}>
               {categories.map((c, i) => <Cell key={i} fill={c.avg_score >= 7.5 ? "#16a34a" : c.avg_score >= 5 ? "#f59e0b" : "#dc2626"} />)}
             </Bar>
           </BarChart>
         </ResponsiveContainer>
+        <SrTable caption="Bassett category performance" columns={["Category", "Average score"]} rows={categories.map((c) => [c.category, fmtScore(c.avg_score)])} />
       </div>
     </div>
   );

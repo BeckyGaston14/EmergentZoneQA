@@ -67,7 +67,7 @@ export default function Dashboard() {
               <div key={a.id} className="flex gap-3 text-sm">
                 <div className="mt-1 h-1.5 w-1.5 rounded-full bg-[var(--orange)] shrink-0" />
                 <div>
-                  <div className="text-[var(--ink)]">{a.action} <span className="text-muted-foreground">· {a.detail}</span></div>
+                  <div className="text-[var(--ink)]">{a.action}{a.detail ? <span className="text-muted-foreground"> · {a.detail}</span> : null}</div>
                   <div className="text-[11px] text-muted-foreground">{a.user} · {new Date(a.created_at).toLocaleString()}</div>
                 </div>
               </div>

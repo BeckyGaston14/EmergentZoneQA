@@ -11,23 +11,24 @@ import { Textarea } from "../components/ui/textarea";
 import { toast } from "sonner";
 import { Rocket, ShieldAlert, ShieldCheck, AlertTriangle, Percent, Gauge, Flag, TrendingDown, FlaskConical } from "lucide-react";
 
-function DecisionPanel({ version, recommendation, blockers = [], onSaved }) {
+function DecisionPanel({ version, recommendation, blockers = [], onSaved, openSignal }) {
   const { user } = useAuth();
   const [open, setOpen] = useState(false);
   const [notes, setNotes] = useState("");
   const [riskAccepted, setRiskAccepted] = useState(false);
   const [followUp, setFollowUp] = useState("");
+  useEffect(() => { if (openSignal) setOpen(true); }, [openSignal]);
   if (!user || !["admin", "qa_manager"].includes(user.role)) return null;
   const record = async (decision) => {
     const isOverride = decision !== recommendation && !(decision === "CONDITIONAL" && recommendation === "CONDITIONAL");
     if (isOverride) {
       if (notes.trim().length < 20) return toast.error("Overriding the system recommendation requires a structured rationale (min 20 characters).");
       if (!riskAccepted) return toast.error("You must explicitly accept the risk to override the system recommendation.");
-      if (!window.confirm(`OVERRIDE CONFIRMATION\n\nSystem recommends ${recommendation} with ${blockers.length} open blocker(s).\nYou are recording ${decision} as ${user.name} (${user.role}).\n\nProceed?`)) return;
+      if (!window.confirm(`OVERRIDE CONFIRMATION — BLOCKER SNAPSHOT\n\nSystem recommends ${recommendation} with ${blockers.length} open blocker(s):\n${blockers.map((b) => `• [${b.type}] ${b.label}`).join("\n") || "(none)"}\n\nThis snapshot will be stored immutably with your decision.\nYou are recording ${decision} as ${user.name} (${user.role}).\n\nProceed?`)) return;
     }
     try {
-      await api.post("/release-readiness/decision", { version, decision, notes, override: isOverride, risk_accepted: riskAccepted, follow_up: followUp, blockers_at_decision: blockers.map((b) => b.label) });
-      toast.success(`Final decision recorded: ${decision}${isOverride ? " (override)" : ""}`);
+      await api.post("/release-readiness/decision", { version, decision, notes, risk_accepted: riskAccepted, follow_up: followUp });
+      toast.success(`Final decision recorded: ${decision}${isOverride ? " (override — blocker snapshot stored)" : ""}`);
       setOpen(false); setNotes(""); setRiskAccepted(false); setFollowUp(""); onSaved();
     } catch (e) { toast.error(e.response?.data?.detail || "Failed to record decision"); }
   };
@@ -45,8 +46,8 @@ function DecisionPanel({ version, recommendation, blockers = [], onSaved }) {
           </label>
           <div className="flex gap-1.5">
             <Button size="sm" className="bg-green-600 hover:bg-green-700 flex-1" onClick={() => record("GO")} data-testid="decision-go">GO</Button>
-            <Button size="sm" className="bg-amber-500 hover:bg-amber-600 flex-1" onClick={() => record("CONDITIONAL")}>COND.</Button>
-            <Button size="sm" className="bg-red-600 hover:bg-red-700 flex-1" onClick={() => record("NO-GO")}>NO-GO</Button>
+            <Button size="sm" className="bg-amber-500 hover:bg-amber-600 flex-1" onClick={() => record("CONDITIONAL")} data-testid="decision-cond">COND.</Button>
+            <Button size="sm" className="bg-red-600 hover:bg-red-700 flex-1" onClick={() => record("NO-GO")} data-testid="decision-no-go">NO-GO</Button>
           </div>
           <button className="text-xs text-muted-foreground hover:underline" onClick={() => setOpen(false)}>Cancel</button>
         </div>
@@ -64,6 +65,7 @@ const REC_STYLE = {
 export default function ReleaseReadiness() {
   const { data: versions = [] } = useCollection("versions");
   const [version, setVersion] = useState("");
+  const [reevalSignal, setReevalSignal] = useState(0);
   const qcRef = useQueryClient();
 
   useEffect(() => {
@@ -92,18 +94,46 @@ export default function ReleaseReadiness() {
       {isLoading && <div className="text-muted-foreground">Computing readiness…</div>}
       {r && style && (
         <>
-          {r.decision && (
-            <div className={`rounded-xl border-2 p-4 mb-4 ${r.decision.decision === "GO" && r.decision.decision === r.recommendation ? "border-green-600 bg-green-50" : r.decision.decision === "NO-GO" ? "border-red-600 bg-red-50" : "border-amber-500 bg-amber-50"}`} data-testid="reviewer-decision-banner">
-              <div className="text-xs font-bold uppercase text-muted-foreground">Authorized Reviewer Final Decision</div>
-              <div className="font-display font-extrabold text-xl text-[var(--navy)]">
-                {r.decision.decision === "CONDITIONAL" ? "CONDITIONAL GO" : r.decision.decision}
-                {r.decision.decision !== r.recommendation && <span className="ml-2 text-sm font-bold text-red-700 bg-red-100 border border-red-300 rounded-full px-2 py-0.5 align-middle" data-testid="override-flag">OVERRIDE — system said {r.recommendation}</span>}
+          {r.decision && (() => {
+            const dec = r.decision, snap = dec.snapshot || {};
+            const isOverride = dec.override;
+            const panelCls = isOverride ? "border-amber-500 bg-amber-50" : dec.decision === "GO" ? "border-green-600 bg-green-50" : dec.decision === "NO-GO" ? "border-red-600 bg-red-50" : "border-amber-500 bg-amber-50";
+            return (
+              <div className={`rounded-xl border-2 p-4 mb-4 ${panelCls}`} data-testid="reviewer-decision-banner">
+                {dec.state_changed && (
+                  <div className="flex items-center justify-between gap-3 bg-red-100 border border-red-300 text-red-800 rounded-lg px-3 py-2 mb-3 text-sm flex-wrap" data-testid="decision-state-changed">
+                    <span><b>Decision based on an earlier snapshot. Current release state has changed.</b>{dec.state_changed_detail ? ` (${dec.state_changed_detail})` : ""}</span>
+                    <Button size="sm" className="bg-red-600 hover:bg-red-700 shrink-0" onClick={() => setReevalSignal((s) => s + 1)} data-testid="reevaluate-decision-btn">Re-evaluate Final Decision</Button>
+                  </div>
+                )}
+                <div className="flex items-center gap-3 flex-wrap mb-2">
+                  <div className="text-xs font-bold uppercase text-muted-foreground">Authorized Reviewer Final Decision</div>
+                  {isOverride && dec.decision === "GO"
+                    ? <span className="text-sm font-extrabold font-display text-amber-900 bg-amber-200 border-2 border-amber-500 rounded-full px-3 py-1" data-testid="override-flag">GO WITH RISK ACCEPTANCE</span>
+                    : <span className={`text-sm font-extrabold font-display rounded-full px-3 py-1 border-2 ${dec.decision === "GO" ? "text-green-800 bg-green-100 border-green-500" : dec.decision === "NO-GO" ? "text-red-800 bg-red-100 border-red-500" : "text-amber-900 bg-amber-100 border-amber-500"}`}>{dec.decision === "CONDITIONAL" ? "CONDITIONAL GO" : dec.decision}</span>}
+                </div>
+                <dl className="grid sm:grid-cols-2 lg:grid-cols-4 gap-x-6 gap-y-1.5 text-sm" data-testid="decision-structured-fields">
+                  <div><dt className="text-[10px] font-bold uppercase text-muted-foreground">Final Decision</dt><dd className="font-semibold text-[var(--navy)]">{dec.decision}</dd></div>
+                  <div><dt className="text-[10px] font-bold uppercase text-muted-foreground">Decision Type</dt><dd className={`font-semibold ${isOverride ? "text-amber-800" : "text-[var(--navy)]"}`}>{isOverride ? "Override" : "Aligned with system"}</dd></div>
+                  <div><dt className="text-[10px] font-bold uppercase text-muted-foreground">System Recommendation at Decision</dt><dd className="font-semibold text-[var(--navy)]">{dec.system_recommendation_at_decision}</dd></div>
+                  <div><dt className="text-[10px] font-bold uppercase text-muted-foreground">Risk Accepted</dt><dd className="font-semibold text-[var(--navy)]">{dec.risk_accepted ? "Yes" : "No"}</dd></div>
+                  <div className="sm:col-span-2"><dt className="text-[10px] font-bold uppercase text-muted-foreground">Override Rationale</dt><dd>{dec.notes || "—"}</dd></div>
+                  <div><dt className="text-[10px] font-bold uppercase text-muted-foreground">Decision Maker</dt><dd>{dec.decided_by}</dd></div>
+                  <div><dt className="text-[10px] font-bold uppercase text-muted-foreground">Decision Date</dt><dd>{new Date(dec.decided_at).toLocaleString()}</dd></div>
+                </dl>
+                {dec.follow_up && <div className="text-xs text-muted-foreground mt-1.5">Follow-up: {dec.follow_up}</div>}
+                {snap.blockers?.length > 0 && (
+                  <details className="mt-2 text-sm" data-testid="decision-snapshot-blockers">
+                    <summary className="cursor-pointer text-xs font-semibold text-[var(--navy)]">Blocker snapshot at decision time ({snap.blocker_count}) · pass rate {snap.pass_rate}% · {snap.evaluated} evaluated · avg {snap.avg_score}</summary>
+                    <ul className="mt-1.5 space-y-1">
+                      {snap.blockers.map((b, i) => <li key={i} className="text-xs"><span className="font-bold uppercase text-red-700">[{b.type}]</span> {b.label} <span className="text-muted-foreground">— {b.detail}</span></li>)}
+                    </ul>
+                  </details>
+                )}
+                {isOverride && snap.blockers?.length > 0 && <div className="text-xs text-amber-900 mt-1.5 font-semibold">Risk explicitly accepted against the {snap.blocker_count} blocker(s) captured in the decision-time snapshot above.</div>}
               </div>
-              <div className="text-xs text-muted-foreground">{r.decision.decided_by} · {new Date(r.decision.decided_at).toLocaleString()}{r.decision.notes ? ` — ${r.decision.notes}` : ""}</div>
-              {r.decision.follow_up && <div className="text-xs text-muted-foreground mt-0.5">Follow-up: {r.decision.follow_up}</div>}
-              {r.decision.override && <div className="text-xs text-red-700 mt-0.5">Risk explicitly accepted against {(r.decision.blockers_at_decision || []).length} blocker(s) at decision time.</div>}
-            </div>
-          )}
+            );
+          })()}
           <div className="rounded-xl border-2 p-6 mb-6 flex items-center gap-5" style={{ background: style.bg, borderColor: style.border }} data-testid="readiness-banner">
             <style.icon size={44} style={{ color: style.border }} />
             <div className="flex-1">
@@ -112,7 +142,7 @@ export default function ReleaseReadiness() {
               <div className="text-sm mt-1" style={{ color: style.color }}>{r.reason}</div>
               <div className="text-xs mt-1 opacity-70" style={{ color: style.color }}>{r.version} · {r.evaluated} evaluated Bassett tests (latest evaluation per test case for this version; Pass includes "Pass with Minor Issues")</div>
             </div>
-            <DecisionPanel version={version} recommendation={r.recommendation} blockers={r.blockers} onSaved={() => qcRef.invalidateQueries({ queryKey: ["readiness", version] })} />
+            <DecisionPanel version={version} recommendation={r.recommendation} blockers={r.blockers} openSignal={reevalSignal} onSaved={() => qcRef.invalidateQueries({ queryKey: ["readiness", version] })} />
           </div>
 
           <div className="grid grid-cols-2 md:grid-cols-5 gap-3 mb-6">
@@ -142,6 +172,19 @@ export default function ReleaseReadiness() {
                   </div>
                 ))}
               </div>
+              {(r.stale_gold_tests || []).length > 0 && (
+                <div className="mt-4 border-t pt-3" data-testid="readiness-stale-gold-panel">
+                  <div className="text-xs font-bold uppercase text-amber-700 mb-1.5">⚠ Gold Standards requiring reverification ({r.stale_gold_tests.length})</div>
+                  <div className="space-y-1">
+                    {r.stale_gold_tests.map((t) => (
+                      <Link key={t.testcase_id} to={`/testcases/${t.testcase_id}`} className="block text-sm text-[var(--navy)] hover:underline">
+                        {t.name} <span className="text-xs text-muted-foreground">— stale evidence: {t.stale_evidence.join("; ")}</span>
+                      </Link>
+                    ))}
+                  </div>
+                  <p className="text-[11px] text-muted-foreground mt-1.5">These tests were evaluated against a Gold Standard whose supporting evidence predates the latest ordinance amendment or was superseded.</p>
+                </div>
+              )}
             </div>
 
             <div className="space-y-4">

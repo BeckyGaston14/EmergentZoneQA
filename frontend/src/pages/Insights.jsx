@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { api } from "../lib/api";
-import { PageHeader, StatCard, CritBadge } from "../components/shared";
+import { PageHeader, StatCard, CritBadge, WrapTick, SrTable } from "../components/shared";
 import { Swords, TrendingDown, Trophy, Gauge } from "lucide-react";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Legend } from "recharts";
 
@@ -90,16 +90,17 @@ export default function Insights() {
 
         <div className="bg-card border rounded-xl p-5 h-fit" data-testid="insights-dim-chart">
           <h3 className="font-semibold font-display text-[var(--navy)] mb-3 flex items-center gap-2"><Gauge size={16} /> Dimension Averages — Bassett vs Benchmarks</h3>
-          <ResponsiveContainer width="100%" height={Math.max(300, dimData.length * 36)}>
+          <ResponsiveContainer width="100%" height={Math.max(300, dimData.length * 40)}>
             <BarChart data={dimData} layout="vertical" margin={{ left: 10 }}>
               <XAxis type="number" domain={[0, 10]} tick={{ fontSize: 11 }} />
-              <YAxis type="category" dataKey="dim" width={110} tick={{ fontSize: 10 }} tickFormatter={(v) => (v && v.length > 14 ? v.slice(0, 13) + "…" : v)} interval={0} />
+              <YAxis type="category" dataKey="dim" width={140} tick={<WrapTick width={135} />} interval={0} />
               <Tooltip />
               <Legend wrapperStyle={{ fontSize: 12 }} />
               <Bar dataKey="Bassett" fill="#f47b20" radius={[0, 4, 4, 0]} barSize={10} />
               <Bar dataKey="Benchmarks" fill="#2f3f96" radius={[0, 4, 4, 0]} barSize={10} />
             </BarChart>
           </ResponsiveContainer>
+          <SrTable caption="Dimension averages — Bassett vs benchmarks" columns={["Dimension", "Bassett", "Benchmarks"]} rows={dimData.map((x) => [x.dim, x.Bassett, x.Benchmarks])} />
         </div>
       </div>
     </div>
