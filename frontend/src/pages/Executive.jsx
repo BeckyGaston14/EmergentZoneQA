@@ -58,7 +58,7 @@ export default function Executive() {
 
   return (
     <div ref={reportRef}>
-      <PageHeader title="Executive Summary" subtitle={`One-page leadership view — Bassett accuracy trends versus ChatGPT and Claude. Generated ${new Date().toLocaleDateString()}.`}>
+      <PageHeader title="Executive Summary" subtitle={`${d.scope || ""} · Generated ${new Date().toLocaleDateString()}.`}>
         <Button data-html2canvas-ignore="true" data-testid="download-pdf-btn" onClick={downloadPdf} disabled={exporting} className="bg-[var(--navy)] hover:bg-[#232f73]">
           {exporting ? <Loader2 size={15} className="mr-1 animate-spin" /> : <FileDown size={15} className="mr-1" />}
           {exporting ? "Exporting…" : "Download PDF"}

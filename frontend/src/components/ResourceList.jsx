@@ -11,7 +11,7 @@ import { Plus, Pencil, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
 // schema field: {key,label,type,options,collection,labelFn,addFields,render,col}
-export default function ResourceList({ title, subtitle, collection, columns, fields, initial = {}, rowLink, attachable }) {
+export default function ResourceList({ title, subtitle, collection, columns, fields, initial = {}, rowLink, attachable, singular }) {
   const { data = [] } = useCollection(collection);
   const { data: config } = useConfig();
   const { user } = useAuth();
@@ -55,7 +55,7 @@ export default function ResourceList({ title, subtitle, collection, columns, fie
         </table>
       </div>
 
-      <FormModal open={open} onOpenChange={setOpen} title={form.id ? `Edit ${title}` : `New ${title}`} onSubmit={submit} wide>
+      <FormModal open={open} onOpenChange={setOpen} title={form.id ? `Edit ${singular || title}` : `New ${singular || title}`} onSubmit={submit} wide>
         <div className="grid grid-cols-2 gap-4">
           {fields.map((f) => (
             <div key={f.key} className={f.col === 2 ? "col-span-2" : ""}>

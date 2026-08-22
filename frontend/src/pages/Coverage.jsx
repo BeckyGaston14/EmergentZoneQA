@@ -24,7 +24,7 @@ function GapRow({ label, sub, tests, evaluated, max, testid }) {
       <div className="w-28 shrink-0 text-right text-xs">
         {tests === 0
           ? <span className="font-bold text-red-600 bg-red-50 border border-red-200 rounded-full px-2 py-0.5">NO TESTS</span>
-          : <span className="text-muted-foreground"><b className="text-[var(--navy)]">{tests}</b> tests · {evaluated} eval</span>}
+          : <span className="text-muted-foreground"><b className="text-[var(--navy)]">{tests}</b> test{tests === 1 ? "" : "s"} · {evaluated} evaluation{evaluated === 1 ? "" : "s"}</span>}
       </div>
     </div>
   );

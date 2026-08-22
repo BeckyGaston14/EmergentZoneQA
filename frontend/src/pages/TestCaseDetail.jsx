@@ -69,10 +69,12 @@ export default function TestCaseDetail() {
     { key: "evidence", label: "Evidence", done: evidence.length > 0 && goldApproved, req: "Link evidence and approve the Gold Standard" },
     { key: "evaluation", label: "Evaluation", done: !!bassettEval, req: "Complete the Bassett evaluation" },
     { key: "findings", label: "Findings", done: !failedEval || findings.length > 0, req: "File a finding for the failed evaluation" },
-    { key: "complete", label: "Complete", done: ["Complete", "Pass", "Closed"].includes(tc.status) || (!!bassettEval && !failedEval), req: "" },
   ];
+  // Complete only when every prior stage is genuinely complete (record-based, not status-based)
+  STAGES.push({ key: "complete", label: "Complete", done: STAGES.every((s) => s.done), req: "" });
   const stageIdx = STAGES.findIndex((s) => !s.done);
   const currentStage = stageIdx === -1 ? STAGES.length - 1 : stageIdx;
+  const latestRetest = [...retests].filter((r) => r.verdict).sort((a, b) => (a.retest_date || "").localeCompare(b.retest_date || "")).slice(-1)[0];
   const PRIMARY = {
     0: { label: "Continue to Responses", tab: "responses" },
     1: { label: "Capture Responses", tab: "responses" },
@@ -132,6 +134,12 @@ export default function TestCaseDetail() {
         <div>
           <div className="flex items-center gap-2 mb-1 flex-wrap">
             <CritBadge value={tc.criticality} /><span className="text-xs text-muted-foreground">{tc.test_type} · Difficulty {tc.difficulty}</span>
+            {latestRetest && (
+              <span className={`text-xs font-bold rounded-full px-2 py-0.5 border ${latestRetest.verdict === "Fixed" ? "bg-green-50 border-green-300 text-green-800" : "bg-amber-50 border-amber-300 text-amber-800"}`} data-testid="retest-outcome-chip"
+                title={`Original ${latestRetest.original_bassett_version || ""} result unchanged — this shows the latest retest outcome`}>
+                Retested — {latestRetest.verdict}{latestRetest.new_bassett_version ? ` in ${latestRetest.new_bassett_version}` : ""}{latestRetest.new_environment ? ` (${latestRetest.new_environment})` : ""}
+              </span>
+            )}
             {parent && (
               <>
                 <Link to={`/testcases/${parent.id}`} className="text-xs font-semibold bg-indigo-50 border border-indigo-200 text-indigo-700 rounded-full px-2 py-0.5 flex items-center gap-1 hover:bg-indigo-100" data-testid="variant-parent-chip">
@@ -163,7 +171,7 @@ export default function TestCaseDetail() {
           {STAGES.map((s, i) => (
             <div key={s.key} className="flex items-center">
               <div className="flex items-center gap-1.5">
-                <span className={`h-5 w-5 rounded-full flex items-center justify-center text-[10px] font-bold ${s.done ? "bg-green-600 text-white" : i === currentStage ? "bg-[var(--orange)] text-white" : "bg-slate-200 text-slate-500"}`}>
+                <span title={`Step ${i + 1} of 6: ${s.label}${s.done ? " — complete" : s.req ? ` — ${s.req}` : ""}`} className={`h-5 w-5 rounded-full flex items-center justify-center text-[10px] font-bold ${s.done ? "bg-green-600 text-white" : i === currentStage ? "bg-[var(--orange)] text-white" : "bg-slate-200 text-slate-500"}`}>
                   {s.done ? "✓" : i + 1}
                 </span>
                 <span className={`text-xs font-semibold ${i === currentStage ? "text-[var(--orange)]" : s.done ? "text-green-700" : "text-muted-foreground"}`}>{s.label}</span>
@@ -313,6 +321,9 @@ export default function TestCaseDetail() {
               <Button size="sm" variant="outline" onClick={() => setGoldModal(true)}>{gold_standard ? "Edit" : "Create"}</Button></div>
             {gold_standard ? (
               <div className="space-y-3 text-sm">
+                {evidence.some((e) => e.freshness_warning) && (
+                  <div className="bg-red-50 border border-red-300 text-red-800 rounded-lg px-3 py-2 text-xs font-semibold" data-testid="gold-stale-evidence-warning">⚠ REVERIFICATION REQUIRED — supporting evidence is stale: {evidence.filter((e) => e.freshness_warning).map((e) => e.document_name).join("; ")}. This Gold Standard may no longer reflect the current ordinance.</div>
+                )}
                 {gold_standard.review_status === "Approved" && !evidence.some((e) => e.verification_status === "Verified") && (
                   <div className="bg-amber-50 border border-amber-300 text-amber-800 rounded-lg px-3 py-2 text-xs font-semibold" data-testid="gold-unverified-warning">⚠ Approved without any Verified evidence — this Gold Standard's authority is not established. Verify a source or change the conclusion to "Insufficient Verified Evidence".</div>
                 )}

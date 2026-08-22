@@ -16,7 +16,7 @@ export default function Performance() {
 
   return (
     <div>
-      <PageHeader title="Bassett Performance & Reward" subtitle="Where Bassett improves, fails, and outperforms benchmark models. Every metric drills to real evaluations." />
+      <PageHeader title="Bassett Performance & Reward" subtitle="Scope: latest evaluation per test case per model · all Bassett versions · retests excluded · Pass includes 'Pass with Minor Issues'." />
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
         <StatCard label="Overall Bassett Score" value={s.bassett_accuracy} sub="/ 10 avg" accent="#f47b20" icon={Target} />
         <StatCard label="Bassett Wins" value={perf.wins} sub="beat both benchmarks" accent="#16a34a" icon={Trophy} />

@@ -413,8 +413,12 @@ async def dashboard_stats(user=Depends(get_current_user)):
 
 @api.get("/analytics/performance")
 async def analytics_performance(user=Depends(get_current_user)):
-    evals = await crud_list("evaluations")
     tcs = {t["id"]: t for t in await crud_list("testcases")}
+    raw = [e for e in await crud_list("evaluations") if e["testcase_id"] in tcs]
+    latest = {}
+    for e in sorted(raw, key=lambda x: x.get("created_at", "")):
+        latest[(e["testcase_id"], e.get("model"))] = e
+    evals = list(latest.values())
     munis = {m["id"]: m for m in await crud_list("municipalities")}
     dims = ["accuracy", "citation_accuracy", "interpretation", "calculation", "context", "completeness", "usefulness"]
 
@@ -819,9 +823,15 @@ async def put_view(page: str, body: Dict[str, Any], user=Depends(get_current_use
 # ---------- Executive summary ----------
 @api.get("/analytics/executive")
 async def analytics_executive(user=Depends(get_current_user)):
-    evals = await crud_list("evaluations")
     tcs = {t["id"]: t for t in await crud_list("testcases")}
+    raw = [e for e in await crud_list("evaluations") if e["testcase_id"] in tcs]
+    # Scope: latest evaluation per (test case, model), all Bassett versions, retests excluded
+    latest = {}
+    for e in sorted(raw, key=lambda x: x.get("created_at", "")):
+        latest[(e["testcase_id"], e.get("model"))] = e
+    evals = list(latest.values())
     findings = await crud_list("findings")
+    scope = "Scope: latest evaluation per test case per model · all Bassett versions · retests excluded · Pass includes 'Pass with Minor Issues'"
 
     def quarter_of(iso):
         try:
@@ -897,7 +907,7 @@ async def analytics_executive(user=Depends(get_current_user)):
     return {"kpis": {"bassett_avg": bassett_avg, "benchmark_avg": bench_avg, "pass_rate": pass_rate,
                      "wins": wins, "losses": losses, "open_critical": open_critical,
                      "total_evaluated": passed + failed, "total_findings": len(findings)},
-            "trend": trend, "failure_modes": failure_modes, "categories": categories}
+            "trend": trend, "failure_modes": failure_modes, "categories": categories, "scope": scope}
 
 # ---------- Test Coverage ----------
 @api.get("/analytics/coverage")
@@ -1338,8 +1348,16 @@ async def readiness_decision(body: Dict[str, Any], user=Depends(get_current_user
     decision = body.get("decision")
     if decision not in ("GO", "CONDITIONAL", "NO-GO"):
         raise HTTPException(400, "decision must be GO, CONDITIONAL or NO-GO")
+    # Server-side override detection: never trust the client's flag
+    rr = await release_readiness(version=version, user=user)
+    is_override = decision != rr["recommendation"]
     doc = {"version": version, "decision": decision, "notes": body.get("notes", ""),
+           "override": is_override, "risk_accepted": bool(body.get("risk_accepted")),
+           "system_recommendation_at_decision": rr["recommendation"],
+           "follow_up": body.get("follow_up", ""), "blockers_at_decision": body.get("blockers_at_decision", []),
            "decided_by": user["name"], "decided_at": now_iso()}
+    if is_override and (len(doc["notes"].strip()) < 20 or not doc["risk_accepted"]):
+        raise HTTPException(400, "Overriding the system recommendation requires a structured rationale (≥20 chars) and explicit risk acceptance.")
     prev = await db.release_decisions.find_one({"version": version}, {"_id": 0})
     if prev:
         history = prev.get("decision_history", []) + [{k: prev.get(k) for k in ("decision", "notes", "decided_by", "decided_at")}]

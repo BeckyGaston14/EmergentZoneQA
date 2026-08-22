@@ -98,6 +98,23 @@ User provided a 13-priority spec (trustworthy metrics, test runs, workflow, rete
 - Demo: NYC latest amendment set to 2026-01-15 → NYC ZR §32-00 evidence (effective 2025-11-01) flagged in both places.
 
 
+## Implemented (2026-02 session 2, batch 9 — 17-issue QA review fixes) — tested 17/17 + 118/119 regression (iteration_7)
+- (1) Variant with real eval → status Evaluated (Draft+Fail contradiction gone); fresh clones show Draft + Not Evaluated.
+- (2) Executive & Performance analytics now dedupe to latest eval per (testcase, model), filter orphans — ALL dashboards reconcile at 11 evaluated / 63.6% / avg 6.8; scope statements shown under Executive/Performance/Readiness titles.
+- (3) AI Comparison filters superseded responses; each response captioned Turn · Latest run · version · capture method · date.
+- (4) Release decision override hardened: server computes override itself (client flag not trusted), requires ≥20-char rationale + explicit risk acceptance + confirm dialog; banner shows "GO + OVERRIDE — system said NO-GO" with blockers-at-decision; weak demo GO deleted; stores system_recommendation_at_decision.
+- (5) Project version UUIDs resolved to names; (6) blank property deleted.
+- (7) Sticky context shows "Retested — Fixed in Bassett v2.0 (Staging)" chip (original result untouched).
+- (8/10) Workflow "Complete" = all prior stages record-complete (deterministic); step tooltips added.
+- (9) 79 activity events backfilled for historical responses/evals/findings/retests/golds (script: /app/scripts/backfill_activities.py).
+- (14) Grammar: "N tests · M evaluations" pluralized; list pages plural (Testing Projects/Municipalities/Properties) with singular modal titles.
+- (Freshness propagation) Gold Standard tab shows "REVERIFICATION REQUIRED" banner when supporting evidence is stale.
+- WARNING for agents: activities use entity_id NOT testcase_id — never orphan-clean activities with testcase_id filters.
+
+### Deferred from the 17-issue review (documented):
+- (11) v2.0 regression-run distinction on Readiness; (12) persistent version/environment/date scope filters on Performance/Executive/Comparison/Findings/Coverage; (13) chart label wrapping; (15) Comparison collapse/sticky redesign; (16) richer workflow counters ("3 model slots" wording); (17) 4-way empty-state distinctions; freshness propagation to comparison/evaluation/release blockers; attachment thumbnail metadata (type/size/verification); shadcn AlertDialog for override confirm; cascade delete of child records on testcase delete; activities index (entity_id, created_at).
+
+
 ### NOT implemented from the 13-priority spec (declared partial/deferred):
 - P2: dashboards still read from latest-eval-per-testcase rather than first-class TestRun entities (manual paste doesn't create a run record yet).
 - P6: extended evidence schema fields (jurisdiction, issuing authority, superseded date, verified by/date, page number, conflicting evidence links, source URL) — evidence form unchanged.

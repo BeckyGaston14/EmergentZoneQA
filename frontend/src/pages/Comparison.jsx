@@ -21,7 +21,7 @@ export default function Comparison() {
   useEffect(() => { if (!tcId && tcs.length) setSp({ tc: tcs[0].id }); }, [tcs, tcId]);
 
   const evalFor = (m) => data?.evaluations.filter((e) => e.model === m).slice(-1)[0];
-  const respFor = (m) => (data?.responses || []).filter((r) => r.model === m).sort((a, b) => a.turn - b.turn);
+  const respFor = (m) => (data?.responses || []).filter((r) => r.model === m && !r.superseded).sort((a, b) => a.turn - b.turn);
   const bScore = evalFor("Bassett")?.overall_score;
   const bestOther = Math.max(evalFor("ChatGPT")?.overall_score || 0, evalFor("Claude")?.overall_score || 0);
   let verdict = null;
@@ -77,7 +77,14 @@ export default function Comparison() {
                 <div className="p-4 space-y-3 flex-1">
                   {respFor(m).length === 0 && <p className="text-sm text-muted-foreground">No response.</p>}
                   {respFor(m).map((r) => (
-                    <div key={r.id}>{(data.testcase.prompts || []).length > 1 && <div className="text-[10px] font-bold text-muted-foreground uppercase">Turn {r.turn}</div>}<p className="text-sm prose-response">{r.response}</p>{r.citations && <div className="mt-1 text-xs bg-[var(--paper)] rounded px-2 py-1"><b>Cite:</b> {r.citations}</div>}</div>
+                    <div key={r.id}>
+                      <div className="text-[10px] font-bold text-muted-foreground uppercase flex gap-2 flex-wrap items-center">
+                        <span>Turn {r.turn} · Latest run</span>
+                        {r.model_version && <span className="normal-case font-semibold text-[var(--navy)]">{r.model_version}</span>}
+                        {r.capture_method && <span className="normal-case">{r.capture_method === "live_api" ? "Live API" : "Manual"}</span>}
+                        {r.created_at && <span className="normal-case">{new Date(r.created_at).toLocaleDateString()}</span>}
+                      </div>
+                      <p className="text-sm prose-response">{r.response}</p>{r.citations && <div className="mt-1 text-xs bg-[var(--paper)] rounded px-2 py-1"><b>Cite:</b> {r.citations}</div>}</div>
                   ))}
                 </div>
                 {ev && (

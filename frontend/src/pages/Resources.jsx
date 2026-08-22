@@ -5,7 +5,7 @@ import { useCollection } from "../lib/hooks";
 const MUNI_ADD = [{ key: "name", label: "Municipality" }, { key: "state", label: "State" }];
 
 export function Projects() {
-  return <ResourceList title="Testing Project" subtitle="Groups of related test cases." collection="projects"
+  return <ResourceList title="Testing Projects" singular="Testing Project" subtitle="Groups of related test cases." collection="projects"
     initial={{ status: "Active", priority: "Medium", completion: 0 }}
     columns={[
       { key: "name", label: "Project", render: (r) => <span className="font-semibold text-[var(--navy)]">{r.name}</span> },
@@ -30,7 +30,7 @@ export function Projects() {
 }
 
 export function Municipalities() {
-  return <ResourceList title="Municipality" subtitle="Reusable jurisdiction records — knowledge hub per municipality." collection="municipalities"
+  return <ResourceList title="Municipalities" singular="Municipality" subtitle="Reusable jurisdiction records — knowledge hub per municipality." collection="municipalities"
     columns={[
       { key: "name", label: "Municipality", render: (r) => <span className="font-semibold text-[var(--navy)]">{r.name}</span> },
       { key: "state", label: "State" },
@@ -51,7 +51,7 @@ export function Municipalities() {
 }
 
 export function Properties() {
-  return <ResourceList title="Property" subtitle="Property-specific testing records." collection="properties"
+  return <ResourceList title="Properties" singular="Property" subtitle="Property-specific testing records." collection="properties"
     columns={[
       { key: "name", label: "Property", render: (r) => <span className="font-semibold text-[var(--navy)]">{r.name}</span> },
       { key: "address", label: "Address" },
