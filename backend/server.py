@@ -247,6 +247,15 @@ async def crud_delete(coll, id, user):
         if existing and existing.get("locked") and user.get("role") != "admin":
             raise HTTPException(403, "Locked regression runs can only be deleted by an administrator")
     await db[coll].delete_one({"id": id})
+    if coll == "testcases":
+        # Cascade: child records are meaningless without their test case (prevents orphaned data)
+        cascaded = {}
+        for child in ("evaluations", "responses", "annotations", "claims", "goldstandards", "retests", "test_runs", "findings"):
+            r = await db[child].delete_many({"testcase_id": id})
+            if r.deleted_count:
+                cascaded[child] = r.deleted_count
+        if cascaded:
+            await log_activity(coll, id, "cascade deleted children", user, json.dumps(cascaded))
     await log_activity(coll, id, "deleted", user)
     return {"ok": True}
 
@@ -1668,9 +1677,10 @@ async def data_integrity(user=Depends(get_current_user)):
     if user["role"] not in ("admin", "qa_manager"):
         raise HTTPException(403, "Admin or QA Manager only")
     issues = []
-    def add(entity_type, entity_id, name, problem, severity, repair, link=""):
+    def add(entity_type, entity_id, name, problem, severity, repair, link="", repair_action=None):
         issues.append({"entity_type": entity_type, "entity_id": entity_id, "name": name,
-                       "problem": problem, "severity": severity, "repair": repair, "link": link})
+                       "problem": problem, "severity": severity, "repair": repair, "link": link,
+                       "repair_action": repair_action})
 
     tcs = {t["id"]: t for t in await crud_list("testcases")}
     evals = await crud_list("evaluations")
@@ -1695,10 +1705,14 @@ async def data_integrity(user=Depends(get_current_user)):
         has_eval = tid in b_evals_by_tc
         if tc.get("status") in ("Evaluated", "Complete", "Completed") and not has_eval:
             add("testcase", tid, tc.get("name", "?"), f"Status '{tc.get('status')}' but no Bassett evaluation exists",
-                "high", "Complete a Bassett evaluation or reset status to Draft/Testing", f"/testcases/{tid}")
+                "high", "Complete a Bassett evaluation or reset status to Draft/Testing", f"/testcases/{tid}",
+                {"key": "reset_status_draft", "label": "Reset status to Draft", "destructive": False,
+                 "effect": "Sets the test case status back to 'Draft'. No evaluations, responses or findings are touched."})
         if tc.get("status") == "Draft" and has_eval:
             add("testcase", tid, tc.get("name", "?"), "Draft test has a final Bassett evaluation result",
-                "medium", "Update status to Evaluated or archive the stray evaluation", f"/testcases/{tid}")
+                "medium", "Update status to Evaluated or archive the stray evaluation", f"/testcases/{tid}",
+                {"key": "set_status_evaluated", "label": "Set status to Evaluated", "destructive": False,
+                 "effect": "Sets the test case status to 'Evaluated' so it matches its existing Bassett evaluation."})
 
     # 3. Variant with evaluation but no own response (possible inherited records)
     for tid, tc in tcs.items():
@@ -1706,7 +1720,9 @@ async def data_integrity(user=Depends(get_current_user)):
             own_resp = [r for r in responses if r["testcase_id"] == tid]
             if not own_resp:
                 add("testcase", tid, tc.get("name", "?"), "Variant has an evaluation but no response of its own — result may be inherited from the parent",
-                    "high", "Capture the variant's own Bassett response or reset the variant to Draft / Not Evaluated", f"/testcases/{tid}")
+                    "high", "Capture the variant's own Bassett response or reset the variant to Draft / Not Evaluated", f"/testcases/{tid}",
+                    {"key": "reset_variant_draft", "label": "Reset variant to Draft / Not Evaluated", "destructive": True,
+                     "effect": "Deletes the variant's inherited evaluation record(s) and resets its status to 'Draft'. The parent test is untouched. This cannot be undone."})
 
     # 4. Completed retests missing required fields
     REQUIRED_RETEST = [("outcome", "outcome"), ("completed_at", "completion date"), ("reviewer", "reviewer"),
@@ -1718,11 +1734,15 @@ async def data_integrity(user=Depends(get_current_user)):
             if missing:
                 add("retest", rt["id"], rt.get("finding_title") or rt.get("testcase_name", "retest"),
                     f"Completed retest missing: {', '.join(missing)}", "medium",
-                    "Backfill the missing completion fields", f"/testcases/{rt.get('testcase_id')}")
+                    "Backfill the missing completion fields", f"/testcases/{rt.get('testcase_id')}",
+                    {"key": "backfill_retest", "label": "Backfill completion fields", "destructive": False,
+                     "effect": "Fills missing fields from existing data: outcome from the recorded result, completion date from the retest date, reviewer from the initiator. Nothing is overwritten."})
         if rt.get("verdict") and rt.get("status") != "Completed":
             add("retest", rt["id"], rt.get("finding_title") or rt.get("testcase_name", "retest"),
                 f"Retest has outcome '{rt.get('verdict')}' but status is '{rt.get('status')}' (should be Completed)",
-                "high", "Set status=Completed for retests with a recorded outcome", f"/testcases/{rt.get('testcase_id')}")
+                "high", "Set status=Completed for retests with a recorded outcome", f"/testcases/{rt.get('testcase_id')}",
+                {"key": "complete_retest_status", "label": "Set status to Completed", "destructive": False,
+                 "effect": "Marks the retest status 'Completed' so it matches its recorded outcome."})
 
     # 5. Finding marked Fixed without a completed retest (when retest required)
     completed_by_finding = {rt.get("finding_id") for rt in retests if rt.get("status") == "Completed" and rt.get("finding_id")}
@@ -1736,7 +1756,9 @@ async def data_integrity(user=Depends(get_current_user)):
         if not d.get("snapshot"):
             add("release_decision", d.get("version", "?"), f"Decision {d.get('decision')} · {d.get('version')}",
                 "Release decision recorded without an immutable blocker snapshot", "high",
-                "Re-record the decision (a snapshot is now captured automatically)", "/release")
+                "Re-record the decision (a snapshot is now captured automatically)", "/release",
+                {"key": "recompute_snapshot", "label": "Backfill snapshot from current state", "destructive": False,
+                 "effect": "Captures a snapshot of the CURRENT release state and attaches it to this decision, clearly flagged as a backfill (not decision-time data). The decision itself is unchanged."})
 
     # 7. Regression snapshot runs without a baseline
     for r in runs:
@@ -1757,17 +1779,23 @@ async def data_integrity(user=Depends(get_current_user)):
 
     # 9. Unresolved foreign keys
     for tid, tc in tcs.items():
-        if tc.get("project_id") and tc["project_id"] not in projects:
-            add("testcase", tid, tc.get("name", "?"), "References a project that no longer exists", "medium", "Reassign to a valid project", f"/testcases/{tid}")
-        if tc.get("municipality_id") and tc["municipality_id"] not in munis:
-            add("testcase", tid, tc.get("name", "?"), "References a municipality that no longer exists", "medium", "Reassign to a valid municipality", f"/testcases/{tid}")
-        if tc.get("property_id") and tc["property_id"] not in props:
-            add("testcase", tid, tc.get("name", "?"), "References a property that no longer exists", "low", "Clear or reassign the property", f"/testcases/{tid}")
+        for field, pool, label, sev in (("project_id", projects, "project", "medium"),
+                                        ("municipality_id", munis, "municipality", "medium"),
+                                        ("property_id", props, "property", "low")):
+            if tc.get(field) and tc[field] not in pool:
+                add("testcase", tid, tc.get("name", "?"), f"References a {label} that no longer exists", sev,
+                    f"Clear the broken reference, then reassign a valid {label}", f"/testcases/{tid}",
+                    {"key": "clear_reference", "label": f"Clear broken {label} reference", "destructive": False,
+                     "params": {"field": field},
+                     "effect": f"Removes the reference to the deleted {label}. You can reassign a valid {label} afterwards from the test case form."})
     for coll_name, docs in (("evaluation", evals), ("response", responses), ("finding", findings)):
         for d in docs:
             if d.get("testcase_id") and d["testcase_id"] not in tcs:
                 add(coll_name, d["id"], d.get("title") or d.get("model", coll_name),
-                    "Orphaned — references a deleted test case", "medium", "Delete the orphaned record or restore the test case", "")
+                    "Orphaned — references a deleted test case", "medium", "Delete the orphaned record or restore the test case", "",
+                    {"key": "delete_orphan", "label": "Delete orphaned record", "destructive": True,
+                     "params": {"collection": coll_name + "s"},
+                     "effect": "Permanently deletes this record. Its parent test case no longer exists, so it cannot appear anywhere in the app. This cannot be undone."})
 
     # 10. Unnamed reference records
     for label, docs, field in (("municipality", munis.values(), "name"), ("property", props.values(), "name"),
@@ -1791,6 +1819,125 @@ async def data_integrity(user=Depends(get_current_user)):
                                          "medium": len([i for i in issues if i['severity'] == 'medium']),
                                          "low": len([i for i in issues if i['severity'] == 'low'])},
             "checked_at": now_iso()}
+
+# ---------- One-click integrity repairs (admin, guided confirmation in UI) ----------
+@api.post("/admin/integrity/repair")
+async def integrity_repair(body: Dict[str, Any], user=Depends(get_current_user)):
+    if user["role"] not in ("admin", "qa_manager"):
+        raise HTTPException(403, "Admin or QA Manager only")
+    key, eid = body.get("key"), body.get("entity_id")
+    params = body.get("params") or {}
+    if not key or not eid:
+        raise HTTPException(400, "key and entity_id are required")
+
+    if key == "reset_status_draft":
+        tc = await db.testcases.find_one({"id": eid}, {"_id": 0})
+        if not tc:
+            raise HTTPException(404, "Test case not found")
+        if await db.evaluations.count_documents({"testcase_id": eid, "model": "Bassett"}):
+            raise HTTPException(409, "A Bassett evaluation now exists — repair no longer applicable")
+        await db.testcases.update_one({"id": eid}, {"$set": {"status": "Draft", "updated_at": now_iso()}})
+        detail = f"status '{tc.get('status')}' → 'Draft' (no evaluation existed)"
+
+    elif key == "set_status_evaluated":
+        tc = await db.testcases.find_one({"id": eid}, {"_id": 0})
+        if not tc:
+            raise HTTPException(404, "Test case not found")
+        if not await db.evaluations.count_documents({"testcase_id": eid, "model": "Bassett"}):
+            raise HTTPException(409, "No Bassett evaluation exists — repair no longer applicable")
+        await db.testcases.update_one({"id": eid}, {"$set": {"status": "Evaluated", "updated_at": now_iso()}})
+        detail = "status 'Draft' → 'Evaluated' (matches existing evaluation)"
+
+    elif key == "reset_variant_draft":
+        tc = await db.testcases.find_one({"id": eid}, {"_id": 0})
+        if not tc or not tc.get("variant_of"):
+            raise HTTPException(404, "Variant test case not found")
+        if await db.responses.count_documents({"testcase_id": eid}):
+            raise HTTPException(409, "Variant now has its own response — repair no longer applicable")
+        deleted = await db.evaluations.delete_many({"testcase_id": eid})
+        await db.testcases.update_one({"id": eid}, {"$set": {"status": "Draft", "updated_at": now_iso()}})
+        detail = f"deleted {deleted.deleted_count} inherited evaluation(s), status → 'Draft'"
+
+    elif key == "backfill_retest":
+        rt = await db.retests.find_one({"id": eid}, {"_id": 0})
+        if not rt:
+            raise HTTPException(404, "Retest not found")
+        upd = {}
+        if not rt.get("outcome"):
+            upd["outcome"] = rt.get("verdict") or ("Fixed" if rt.get("new_result") in PASS_SET else "Not Fixed" if rt.get("new_result") else None)
+            if not upd["outcome"]:
+                upd.pop("outcome")
+        if not rt.get("verdict") and upd.get("outcome"):
+            upd["verdict"] = upd["outcome"]
+        if not rt.get("completed_at"):
+            upd["completed_at"] = rt.get("retest_date") or rt.get("created_at") or now_iso()
+        if not rt.get("reviewer"):
+            upd["reviewer"] = rt.get("retested_by") or rt.get("started_by") or user["name"]
+        if not rt.get("new_environment"):
+            upd["new_environment"] = "Staging"
+        if not upd:
+            raise HTTPException(409, "Nothing to backfill from existing data — fill remaining fields manually")
+        await db.retests.update_one({"id": eid}, {"$set": {**upd, "updated_at": now_iso()}})
+        detail = f"backfilled: {', '.join(upd)}"
+
+    elif key == "complete_retest_status":
+        rt = await db.retests.find_one({"id": eid}, {"_id": 0})
+        if not rt or not rt.get("verdict"):
+            raise HTTPException(409, "Retest has no recorded outcome — repair not applicable")
+        await db.retests.update_one({"id": eid}, {"$set": {"status": "Completed", "outcome": rt.get("outcome") or rt["verdict"],
+                                                           "completed_at": rt.get("completed_at") or rt.get("retest_date") or now_iso(),
+                                                           "updated_at": now_iso()}})
+        detail = f"status → 'Completed' (outcome {rt['verdict']})"
+
+    elif key == "recompute_snapshot":
+        dec = await db.release_decisions.find_one({"version": eid}, {"_id": 0})
+        if not dec:
+            raise HTTPException(404, "Release decision not found")
+        if dec.get("snapshot"):
+            raise HTTPException(409, "Decision already has a snapshot")
+        rr = await release_readiness(version=eid, user=user)
+        snapshot = {"version": eid, "environment": "Production", "decision_date": dec.get("decided_at"),
+                    "system_recommendation": rr["recommendation"], "recommendation_reason": rr["reason"],
+                    "pass_rate": rr["pass_rate"], "evaluated": rr["evaluated"], "passed": rr["passed"],
+                    "failed": rr["failed"], "avg_score": rr["avg_score"], "open_findings": rr["open_findings"],
+                    "open_crit5": rr["open_crit5"], "open_crit4": rr["open_crit4"],
+                    "critical_fail_evals": rr["critical_fail_evals"], "newly_failing_regressions": rr["newly_failing"],
+                    "blocker_count": len(rr["blockers"]), "blockers": rr["blockers"],
+                    "backfilled": True, "backfilled_at": now_iso(), "backfilled_by": user["name"]}
+        await db.release_decisions.update_one({"version": eid}, {"$set": {"snapshot": snapshot}})
+        detail = f"snapshot backfilled from current state ({len(rr['blockers'])} blockers)"
+
+    elif key == "clear_reference":
+        field = params.get("field")
+        if field not in ("project_id", "municipality_id", "property_id"):
+            raise HTTPException(400, "Invalid reference field")
+        tc = await db.testcases.find_one({"id": eid}, {"_id": 0})
+        if not tc:
+            raise HTTPException(404, "Test case not found")
+        ref_coll = {"project_id": "projects", "municipality_id": "municipalities", "property_id": "properties"}[field]
+        if tc.get(field) and await db[ref_coll].count_documents({"id": tc[field]}):
+            raise HTTPException(409, "Reference now resolves — repair no longer applicable")
+        await db.testcases.update_one({"id": eid}, {"$set": {field: None, "updated_at": now_iso()}})
+        detail = f"cleared broken {field}"
+
+    elif key == "delete_orphan":
+        coll = params.get("collection")
+        if coll not in ("evaluations", "responses", "findings"):
+            raise HTTPException(400, "Invalid collection")
+        doc = await db[coll].find_one({"id": eid}, {"_id": 0})
+        if not doc:
+            raise HTTPException(404, "Record not found")
+        if doc.get("testcase_id") and await db.testcases.count_documents({"id": doc["testcase_id"]}):
+            raise HTTPException(409, "Parent test case exists — record is not orphaned")
+        await db[coll].delete_one({"id": eid})
+        detail = f"deleted orphaned {coll[:-1]}"
+
+    else:
+        raise HTTPException(400, f"Unknown repair key '{key}'")
+
+    await log_activity("integrity", eid, f"integrity repair · {key}", user,
+                       f"{body.get('record_name', '')} — {detail}".strip(" —"))
+    return {"ok": True, "key": key, "entity_id": eid, "detail": detail}
 
 # ---------- Seed ----------
 @api.post("/seed")

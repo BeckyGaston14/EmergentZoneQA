@@ -174,5 +174,7 @@ class TestComments:
         assert any(c["parent_id"] == pytest.iter8_comment_id for c in comments)
 
     def test_comment_logged_in_activity(self, auth_client, base_url, tc_id):
-        acts = auth_client.get(f"{base_url}/api/activities").json()
+        # Comment text contains 'pytest' → its activity is auto-tagged automated_test,
+        # so it only appears with the admin include_test_data flag (by design).
+        acts = auth_client.get(f"{base_url}/api/activities", params={"include_test_data": "true"}).json()
         assert any(a["action"] == "commented" and a["entity_id"] == tc_id for a in acts)

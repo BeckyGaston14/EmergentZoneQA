@@ -144,11 +144,20 @@ User provided a 13-priority spec (trustworthy metrics, test runs, workflow, rete
 - Migrations: /app/scripts/migration_final_pass.py, /app/scripts/cleanup_orphans.py (deleted 4 orphan evals, 4 responses, 11 orphan gold drafts from deleted clone tests).
 - Test suite: /app/backend/tests/test_iter9_consistency.py (19).
 
+## Implemented (2026-02 session 3, batch 3 — One-Click Integrity Repairs) — tested 13 new pytest + 172 cumulative green + UI dialog flow verified
+- **Repair actions on integrity issues**: each safely-automatable issue now carries a machine-executable `repair_action` (key/label/effect/destructive/params): reset_status_draft, set_status_evaluated, reset_variant_draft (destructive), backfill_retest, complete_retest_status, recompute_snapshot (flagged as backfill), clear_reference (broken project/municipality/property FKs), delete_orphan (destructive). Substantive QA judgments (stale gold reverification, Fixed-without-retest, unnamed records, no-baseline runs, metric reconciliation) remain "Manual review" only.
+- **`POST /api/admin/integrity/repair`** (admin/qa_manager): every handler re-validates preconditions live and returns 409 if the issue no longer applies (e.g., an evaluation now exists, reference now resolves, record not orphaned); repairs logged to activity as "integrity repair · {key}" with record name (test-created repairs auto-tagged).
+- **Guided confirmation dialog** (DataIntegrity.jsx): Repair button per row → AlertDialog showing Record, Problem, exact "What this repair will do" effect; destructive repairs additionally require an explicit "cannot be undone" acknowledgement checkbox before Apply is enabled; success toast + auto-refresh.
+- **Cascade delete (root-cause fix)**: deleting a test case now cascades evaluations/responses/annotations/claims/goldstandards/retests/test_runs/findings (logged) — orphaned records can no longer accumulate.
+- **Fixed long-standing flaky test**: test_viewer_cannot_import failed in xdist because test_admin_change_and_revert briefly flips the viewer role in a parallel worker; now race-tolerant with cleanup+retry. Repaired live data: cleared broken municipality ref (via the UI dialog), deleted leftover orphan records/leaked TEST_viewer_denied testcase.
+- Integrity baseline after full test suite: 2 high (intentional stale NYC golds) + 1 low (no-baseline run) + 0 medium.
+- Test suite: /app/backend/tests/test_iter10_repairs.py (13).
+
 ## Backlog / Remaining (P1/P2)
 - P1: User pastes Bassett API key in Admin → Integrations to activate Bassett live runs (only remaining step for feature 5).
 - P1: Saved views for other list pages (findings, municipalities).
 - P2: Double Review & Disagreement Tracking for Criticality-5 tests; In-app notifications (+ future Slack/email) incl. @mention inbox; Calendar tied to real assignment due dates; My Assignments page; Audit History admin page; promote-fixed-finding-to-regression-suite shortcut.
-- P2: Backend refactor — split server.py (~1650 lines) into /app/backend/routes modules.
+- P2: Backend refactor — split server.py (~2040 lines) into /app/backend/routes modules.
 - P2: bulk import from existing Lovable app, weekly leadership digest email.
 
 ## Next Tasks

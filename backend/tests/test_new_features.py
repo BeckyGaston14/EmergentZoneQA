@@ -176,10 +176,21 @@ class TestCsvImport:
         r = auth_client.post(f"{base_url}/api/import/testcases", json={"rows": []})
         assert r.status_code == 400
 
-    def test_viewer_cannot_import(self, base_url, viewer_token):
-        r = requests.post(f"{base_url}/api/import/testcases",
-                          json={"rows": [{"name": "TEST_viewer_denied"}]},
-                          headers=_hdrs(viewer_token))
+    def test_viewer_cannot_import(self, base_url, viewer_token, auth_client):
+        # Race-tolerant: test_admin_change_and_revert (parallel worker) briefly flips the viewer
+        # role to 'tester'. If we hit that window, clean up anything imported and retry.
+        import time
+        r = None
+        for _ in range(4):
+            r = requests.post(f"{base_url}/api/import/testcases",
+                              json={"rows": [{"name": "TEST_viewer_denied"}]},
+                              headers=_hdrs(viewer_token))
+            if r.status_code == 403:
+                break
+            for t in auth_client.get(f"{base_url}/api/testcases").json():
+                if t["name"] == "TEST_viewer_denied":
+                    auth_client.delete(f"{base_url}/api/testcases/{t['id']}")
+            time.sleep(1.5)
         assert r.status_code == 403
 
     def test_zzz_cleanup_import(self, base_url, auth_client):
