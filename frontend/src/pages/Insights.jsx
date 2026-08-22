@@ -93,7 +93,7 @@ export default function Insights() {
           <ResponsiveContainer width="100%" height={Math.max(300, dimData.length * 36)}>
             <BarChart data={dimData} layout="vertical" margin={{ left: 10 }}>
               <XAxis type="number" domain={[0, 10]} tick={{ fontSize: 11 }} />
-              <YAxis type="category" dataKey="dim" width={100} tick={{ fontSize: 10 }} />
+              <YAxis type="category" dataKey="dim" width={110} tick={{ fontSize: 10 }} tickFormatter={(v) => (v && v.length > 14 ? v.slice(0, 13) + "…" : v)} interval={0} />
               <Tooltip />
               <Legend wrapperStyle={{ fontSize: 12 }} />
               <Bar dataKey="Bassett" fill="#f47b20" radius={[0, 4, 4, 0]} barSize={10} />

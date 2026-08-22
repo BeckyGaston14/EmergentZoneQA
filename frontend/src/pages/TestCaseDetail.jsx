@@ -6,6 +6,8 @@ import { useConfig } from "../lib/hooks";
 import { useAuth } from "../lib/auth";
 import { CritBadge, ResultBadge, ScorePill } from "../components/shared";
 import { AnnotatedResponse } from "../components/AnnotatedResponse";
+import { CommentsThread } from "../components/CommentsThread";
+import { AssigneePicker } from "../components/AssigneePicker";
 import { ClaimsPanel } from "../components/ClaimsPanel";
 import { Attachments } from "../components/Attachments";
 import { VerificationBadge } from "./Resources";
@@ -47,6 +49,7 @@ export default function TestCaseDetail() {
 
   const canWrite = user && user.role !== "viewer";
   const { data: allTcs = [] } = useQuery({ queryKey: ["tc-nav"], queryFn: async () => (await api.get("/testcases")).data });
+  const { data: comments = [] } = useQuery({ queryKey: ["comments", id], queryFn: async () => (await api.get(`/comments/${id}`)).data });
 
   if (isLoading || !data) return <div className="text-muted-foreground">Loading test case…</div>;
   const { testcase: tc, responses, gold_standard, evaluations, findings, retests, activities, evidence, project, municipality, property, annotations = [], claims = [], variants = [], parent = null, test_runs = [] } = data;
@@ -84,7 +87,7 @@ export default function TestCaseDetail() {
     5: { label: "Workflow Complete", tab: "overview" },
   };
 
-  const TAB_COUNTS = { responses: responses.filter((r) => !r.superseded).length, claims: claims.length, evidence: evidence.length, evaluation: evaluations.length, findings: findings.length, retests: retests.length, activity: activities.length };
+  const TAB_COUNTS = { responses: responses.filter((r) => !r.superseded).length, claims: claims.length, evidence: evidence.length, evaluation: evaluations.length, findings: findings.length, retests: retests.length, discussion: comments.filter((c) => !c.deleted).length, activity: activities.length };
 
   const refresh = () => qc.invalidateQueries({ queryKey: ["tc-full", id] });
 
@@ -157,7 +160,8 @@ export default function TestCaseDetail() {
           <h1 className="text-2xl font-bold font-display text-[var(--navy)]">{tc.name}</h1>
           <div className="text-sm text-muted-foreground mt-1">{project?.name} · {municipality ? `${municipality.name}, ${municipality.state}` : "No municipality"}{property ? ` · ${property.name}` : ""} · <span className="font-semibold text-[var(--navy)]">{tc.status}</span>{bassettEval?.bassett_version ? ` · ${bassettEval.bassett_version}` : ""}{tc.environment ? ` · ${tc.environment}` : ""}</div>
         </div>
-        <div className="flex gap-2">
+        <div className="flex gap-2 items-center">
+          <AssigneePicker entityType="testcases" entityId={id} assigneeId={tc.assignee_id} assigneeName={tc.assignee_name} canWrite={canWrite} onChanged={refresh} />
           {canWrite && <Button variant="outline" onClick={() => setVariantModal(true)} data-testid="clone-variant-btn"><CopyPlus size={15} className="mr-1" /> Clone Variant</Button>}
           <Button variant="outline" onClick={() => nav(`/comparison?tc=${id}`)}><Columns3 size={15} className="mr-1" /> AI Comparison</Button>
           <Button className="bg-[var(--orange)] hover:bg-[var(--orange-600)]" onClick={() => setFindModal(true)} data-testid="create-finding-btn"><Flag size={15} className="mr-1" /> Create Finding</Button>
@@ -191,7 +195,7 @@ export default function TestCaseDetail() {
 
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList className="flex-wrap h-auto">
-          {["overview", "responses", "claims", "gold", "evidence", "evaluation", "findings", "retests", "activity"].map((t) => (
+          {["overview", "responses", "claims", "gold", "evidence", "evaluation", "findings", "retests", "discussion", "activity"].map((t) => (
             <TabsTrigger key={t} value={t} data-testid={`tab-${t}`} className="capitalize">
               {t === "gold" ? "Gold Standard" : t === "claims" ? "Claim QA" : t}
               {TAB_COUNTS[t] != null && TAB_COUNTS[t] > 0 && <span className="ml-1.5 text-[10px] font-bold bg-[var(--navy)]/10 text-[var(--navy)] rounded-full px-1.5 py-0.5">{TAB_COUNTS[t]}</span>}
@@ -433,6 +437,12 @@ export default function TestCaseDetail() {
               {r.notes && <div className="text-xs text-muted-foreground mt-2">Reviewer notes: {r.notes}</div>}
             </div>
           ))}
+        </TabsContent>
+
+        <TabsContent value="discussion">
+          <div className="bg-card border rounded-xl p-5">
+            <CommentsThread entityType="testcases" entityId={id} canWrite={canWrite} />
+          </div>
         </TabsContent>
 
         <TabsContent value="activity">

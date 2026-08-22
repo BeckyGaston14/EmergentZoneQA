@@ -6,6 +6,8 @@ import { useConfig } from "../lib/hooks";
 import { useAuth } from "../lib/auth";
 import { PageHeader, CritBadge } from "../components/shared";
 import { Attachments } from "../components/Attachments";
+import { CommentsThread } from "../components/CommentsThread";
+import { AssigneePicker } from "../components/AssigneePicker";
 import { Button } from "../components/ui/button";
 import { Textarea } from "../components/ui/textarea";
 import { FormModal, Field, ListSelect } from "../components/forms";
@@ -74,7 +76,7 @@ export default function Findings() {
                 <span className="text-xs text-muted-foreground">{f.finding_type}</span>
               </div>
               <div className="font-semibold text-[var(--navy)]">{f.title}</div>
-              <div className="text-xs text-muted-foreground mt-1">Root cause: {f.root_cause || "—"} · Found {f.version_found}</div>
+              <div className="text-xs text-muted-foreground mt-1">Root cause: {f.root_cause || "—"} · Found {f.version_found}{f.assignee_name ? <span> · <span className="font-semibold text-[var(--orange)]">@{f.assignee_name}</span></span> : ""}</div>
             </div>
           ))}
         </div>
@@ -87,6 +89,9 @@ export default function Findings() {
                 <Button size="sm" variant="outline" onClick={() => nav(`/comparison?tc=${sel.testcase_id}`)} data-testid="view-comparison-btn"><Columns3 size={14} className="mr-1" /> View in AI Comparison</Button>
               </div>
               <h2 className="text-lg font-bold font-display text-[var(--navy)]">{sel.title}</h2>
+              <div className="mt-2">
+                <AssigneePicker entityType="findings" entityId={sel.id} assigneeId={sel.assignee_id} assigneeName={sel.assignee_name} canWrite={user && user.role !== "viewer"} onChanged={(updated) => setSel(updated)} />
+              </div>
               <div className="mt-3 space-y-2 text-sm">
                 <div><span className="text-xs font-semibold uppercase text-muted-foreground">Description</span><p className="prose-response">{sel.description}</p></div>
                 {sel.actual_behavior && <div><span className="text-xs font-semibold uppercase text-muted-foreground">Actual Bassett Behavior</span><p className="prose-response">{sel.actual_behavior}</p></div>}
@@ -120,6 +125,9 @@ export default function Findings() {
 
               <div className="mt-4 border-t pt-4">
                 <Attachments entityType="finding" entityId={sel.id} canWrite={user && user.role !== "viewer"} />
+              </div>
+              <div className="mt-4 border-t pt-4">
+                <CommentsThread entityType="findings" entityId={sel.id} canWrite={user && user.role !== "viewer"} />
               </div>
               <Button variant="link" className="px-0 mt-2" onClick={() => nav(`/testcases/${sel.testcase_id}`)}>Open source test case →</Button>
             </div>

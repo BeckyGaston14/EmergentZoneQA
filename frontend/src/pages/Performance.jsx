@@ -11,7 +11,9 @@ export default function Performance() {
   const { data: perf } = useQuery({ queryKey: ["perf"], queryFn: async () => (await api.get("/analytics/performance")).data });
   if (!s || !perf) return <div className="text-muted-foreground">Loading…</div>;
 
-  const radar = Object.entries(perf.dimension_averages || {}).map(([k, v]) => ({ dim: DIM_LABELS[k] || k, score: v }));
+  const RADAR_SHORT = { accuracy: "Accuracy", citation_accuracy: "Citation", interpretation: "Interpret.", calculation: "Calc.", context: "Context", completeness: "Complete.", usefulness: "Useful.", current_code: "Current Code", missing_info: "Missing Info", followup: "Follow-Up", source_quality: "Source Qual.", guidance: "Guidance" };
+  const radar = Object.entries(perf.dimension_averages || {}).map(([k, v]) => ({ dim: RADAR_SHORT[k] || (DIM_LABELS[k] || k).slice(0, 12), full: DIM_LABELS[k] || k, score: v }));
+  const trunc = (s, n = 20) => (s && s.length > n ? s.slice(0, n - 1) + "…" : s);
   const cat = [...(perf.by_category || [])].sort((a, b) => b.avg_score - a.avg_score);
 
   return (
@@ -30,6 +32,7 @@ export default function Performance() {
           <ResponsiveContainer width="100%" height={300}>
             <RadarChart data={radar}>
               <PolarGrid /><PolarAngleAxis dataKey="dim" tick={{ fontSize: 10 }} />
+              <Tooltip formatter={(v) => [v, "Score"]} labelFormatter={(l, p) => p?.[0]?.payload?.full || l} />
               <Radar dataKey="score" stroke="#f47b20" fill="#f47b20" fillOpacity={0.4} />
             </RadarChart>
           </ResponsiveContainer>
@@ -39,7 +42,7 @@ export default function Performance() {
           <ResponsiveContainer width="100%" height={300}>
             <BarChart data={cat} layout="vertical" margin={{ left: 10 }}>
               <XAxis type="number" domain={[0, 10]} tick={{ fontSize: 11 }} />
-              <YAxis type="category" dataKey="category" width={140} tick={{ fontSize: 9 }} />
+              <YAxis type="category" dataKey="category" width={150} tick={{ fontSize: 10 }} tickFormatter={(v) => trunc(v, 22)} interval={0} />
               <Tooltip />
               <Bar dataKey="avg_score" radius={[0, 6, 6, 0]}>
                 {cat.map((d, i) => <Cell key={i} fill={d.avg_score >= 7.5 ? "#16a34a" : d.avg_score >= 5 ? "#f59e0b" : "#dc2626"} />)}

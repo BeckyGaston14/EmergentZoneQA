@@ -199,7 +199,9 @@ class TestReleaseDecision:
         m = requests.get(f"{BASE_URL}/api/metrics/summary", headers=admin_headers).json()
         version = m["active_version"] or "Bassett v1.9"
         r = requests.post(f"{BASE_URL}/api/release-readiness/decision",
-                          json={"version": version, "decision": "GO", "notes": "iter6 test decision"},
+                          json={"version": version, "decision": "GO",
+                                "notes": "iter6 test decision — structured rationale exceeding twenty characters for override compliance",
+                                "risk_accepted": True},
                           headers=admin_headers, timeout=30)
         assert r.status_code == 200, r.text
         d = r.json()

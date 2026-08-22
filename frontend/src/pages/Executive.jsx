@@ -105,7 +105,7 @@ export default function Executive() {
             <ResponsiveContainer width="100%" height={280}>
               <BarChart data={failure_modes} layout="vertical" margin={{ left: 20 }}>
                 <XAxis type="number" allowDecimals={false} tick={{ fontSize: 11 }} />
-                <YAxis type="category" dataKey="mode" width={150} tick={{ fontSize: 10 }} />
+                <YAxis type="category" dataKey="mode" width={160} tick={{ fontSize: 10 }} tickFormatter={(v) => (v && v.length > 22 ? v.slice(0, 21) + "…" : v)} interval={0} />
                 <Tooltip />
                 <Bar dataKey="count" radius={[0, 6, 6, 0]} fill="#dc2626" />
               </BarChart>
@@ -119,7 +119,7 @@ export default function Executive() {
         <ResponsiveContainer width="100%" height={Math.max(180, categories.length * 34)}>
           <BarChart data={categories} layout="vertical" margin={{ left: 20 }}>
             <XAxis type="number" domain={[0, 10]} tick={{ fontSize: 11 }} />
-            <YAxis type="category" dataKey="category" width={200} tick={{ fontSize: 10 }} />
+            <YAxis type="category" dataKey="category" width={200} tick={{ fontSize: 10 }} tickFormatter={(v) => (v && v.length > 28 ? v.slice(0, 27) + "…" : v)} interval={0} />
             <Tooltip />
             <Bar dataKey="avg_score" radius={[0, 6, 6, 0]}>
               {categories.map((c, i) => <Cell key={i} fill={c.avg_score >= 7.5 ? "#16a34a" : c.avg_score >= 5 ? "#f59e0b" : "#dc2626"} />)}

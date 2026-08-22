@@ -222,6 +222,10 @@ async def crud_create(coll, body, user):
     return clean(doc)
 
 async def crud_update(coll, id, body, user):
+    if coll == "regression_runs":
+        existing = await db[coll].find_one({"id": id}, {"_id": 0, "locked": 1})
+        if existing and existing.get("locked"):
+            raise HTTPException(403, "Regression runs are locked historical records and cannot be edited")
     body = {k: v for k, v in body.items() if k not in ("id", "created_at", "created_by", "_id")}
     body["updated_at"] = now_iso()
     res = await db[coll].find_one_and_update({"id": id}, {"$set": body}, return_document=True)
@@ -231,6 +235,10 @@ async def crud_update(coll, id, body, user):
     return clean(res)
 
 async def crud_delete(coll, id, user):
+    if coll == "regression_runs":
+        existing = await db[coll].find_one({"id": id}, {"_id": 0, "locked": 1})
+        if existing and existing.get("locked") and user.get("role") != "admin":
+            raise HTTPException(403, "Locked regression runs can only be deleted by an administrator")
     await db[coll].delete_one({"id": id})
     await log_activity(coll, id, "deleted", user)
     return {"ok": True}
@@ -257,7 +265,7 @@ def register_crud(name, coll):
         return await crud_delete(coll, id, user)
 
 for _n, _c in COLLECTIONS.items():
-    if _n in ("config", "activities"):
+    if _n in ("config", "activities", "comments"):
         continue
     register_crud(_n, _c)
 
@@ -319,11 +327,70 @@ async def get_comments(entity_id: str, user=Depends(get_current_user)):
     return await db.comments.find({"entity_id": entity_id}, {"_id": 0}).sort("created_at", 1).to_list(500)
 
 @api.post("/comments")
-async def add_comment(body: Dict[str, Any], user=Depends(get_current_user)):
+async def add_comment(body: Dict[str, Any], user=Depends(require_writer)):
+    text = (body.get("text") or "").strip()
+    if not text:
+        raise HTTPException(400, "Comment text required")
+    parent_id = body.get("parent_id")
+    if parent_id:
+        parent = await db.comments.find_one({"id": parent_id}, {"_id": 0})
+        if not parent:
+            raise HTTPException(404, "Parent comment not found")
+        if parent.get("parent_id"):
+            parent_id = parent["parent_id"]  # keep threads one level deep — reply to a reply attaches to the root
+    # mentions: list of {id, name} chosen from the @-picker; validate against real users
+    mentions = []
+    for m in (body.get("mentions") or [])[:10]:
+        u = await db.users.find_one({"id": m.get("id")}, {"_id": 0, "id": 1, "name": 1})
+        if u:
+            mentions.append({"id": u["id"], "name": u["name"]})
     doc = {"id": new_id(), "entity_id": body["entity_id"], "entity_type": body.get("entity_type", ""),
-           "text": body["text"], "author": user["name"], "created_at": now_iso()}
+           "text": text, "author": user["name"], "author_id": user["id"],
+           "parent_id": parent_id or None, "mentions": mentions, "deleted": False, "created_at": now_iso()}
     await db.comments.insert_one(doc)
+    if body.get("entity_type") in ("testcases", "findings"):
+        detail = f"“{text[:80]}”" + (f" — mentioned {', '.join(m['name'] for m in mentions)}" if mentions else "")
+        await log_activity(body["entity_type"], body["entity_id"], "commented", user, detail)
     return clean(doc)
+
+@api.delete("/comments/{id}")
+async def delete_comment(id: str, user=Depends(require_writer)):
+    c = await db.comments.find_one({"id": id}, {"_id": 0})
+    if not c:
+        raise HTTPException(404, "Comment not found")
+    if c.get("author_id") != user["id"] and user["role"] not in ("admin", "qa_manager"):
+        raise HTTPException(403, "Only the author or an admin can delete this comment")
+    # Soft delete so replies keep their thread context
+    await db.comments.update_one({"id": id}, {"$set": {"deleted": True, "text": "", "mentions": [],
+                                                       "deleted_by": user["name"], "deleted_at": now_iso()}})
+    return {"ok": True}
+
+# ---------- Assignments ----------
+ASSIGNABLE = {"testcases": "testcases", "findings": "findings", "evaluations": "evaluations"}
+
+@api.post("/assign")
+async def assign_entity(body: Dict[str, Any], user=Depends(require_writer)):
+    etype, eid = body.get("entity_type"), body.get("entity_id")
+    if etype not in ASSIGNABLE:
+        raise HTTPException(400, f"entity_type must be one of {list(ASSIGNABLE)}")
+    doc = await db[ASSIGNABLE[etype]].find_one({"id": eid}, {"_id": 0})
+    if not doc:
+        raise HTTPException(404, f"{etype} not found")
+    assignee_id = body.get("assignee_id")
+    if assignee_id:
+        assignee = await db.users.find_one({"id": assignee_id}, {"_id": 0, "id": 1, "name": 1})
+        if not assignee:
+            raise HTTPException(404, "Assignee user not found")
+        fields = {"assignee_id": assignee["id"], "assignee_name": assignee["name"],
+                  "assigned_by": user["name"], "assigned_at": now_iso(), "updated_at": now_iso()}
+        action = f"assigned to {assignee['name']}"
+    else:
+        fields = {"assignee_id": None, "assignee_name": None,
+                  "assigned_by": user["name"], "assigned_at": now_iso(), "updated_at": now_iso()}
+        action = "unassigned"
+    await db[ASSIGNABLE[etype]].update_one({"id": eid}, {"$set": fields})
+    await log_activity(etype, eid, action, user)
+    return await crud_get(ASSIGNABLE[etype], eid)
 
 @api.get("/activities")
 async def all_activities(user=Depends(get_current_user)):
@@ -479,6 +546,99 @@ async def comparison(testcase_id: str, user=Depends(get_current_user)):
 PASS_SET = ("Pass", "Pass with Minor Issues")
 FAIL_SET = ("Fail", "Critical Fail")
 CLOSED_FINDING = ("Fixed", "Closed", "Won't Fix", "Duplicate")
+
+# ---------- Regression suite execution ----------
+def _delta_status(baseline_result, current_result):
+    b_pass = baseline_result in PASS_SET
+    b_fail = baseline_result in FAIL_SET
+    c_pass = current_result in PASS_SET
+    c_fail = current_result in FAIL_SET
+    if not current_result:
+        return "not_evaluated"
+    if baseline_result is None:
+        return "new"
+    if b_fail and c_pass:
+        return "improved"
+    if b_pass and c_fail:
+        return "regressed"
+    if c_pass:
+        return "still_pass"
+    if c_fail:
+        return "still_fail"
+    return "unchanged"
+
+@api.post("/regression/suites/{id}/execute")
+async def execute_regression_suite(id: str, body: Dict[str, Any], user=Depends(require_writer)):
+    suite = await crud_get("regression_suites", id)
+    version = (body.get("bassett_version") or "").strip()
+    if not version:
+        raise HTTPException(400, "bassett_version is required")
+    tc_ids = suite.get("testcase_ids", [])
+    if not tc_ids:
+        raise HTTPException(400, "Suite has no test cases")
+    tcs = {t["id"]: t for t in await db.testcases.find({"id": {"$in": tc_ids}}, {"_id": 0, "id": 1, "name": 1}).to_list(500)}
+
+    # Current state: latest Bassett evaluation per test case at execution time
+    evals = await db.evaluations.find({"testcase_id": {"$in": tc_ids}, "model": "Bassett"}, {"_id": 0}).to_list(2000)
+    latest = {}
+    for e in sorted(evals, key=lambda x: x.get("created_at", "")):
+        latest[e["testcase_id"]] = e
+
+    # Baseline: explicit run id, or the most recent prior run of this suite that has a per-test snapshot
+    baseline_run = None
+    if body.get("baseline_run_id"):
+        baseline_run = await db.regression_runs.find_one({"id": body["baseline_run_id"], "suite_id": id}, {"_id": 0})
+        if not baseline_run:
+            raise HTTPException(404, "Baseline run not found for this suite")
+    else:
+        prior = await db.regression_runs.find({"suite_id": id, "results": {"$exists": True}}, {"_id": 0}) \
+                                        .sort("created_at", -1).to_list(1)
+        baseline_run = prior[0] if prior else None
+    baseline_by_tc = {r["testcase_id"]: r for r in (baseline_run or {}).get("results", [])}
+
+    results = []
+    for tid in tc_ids:
+        cur = latest.get(tid)
+        base = baseline_by_tc.get(tid)
+        cur_result = cur.get("final_result") if cur else None
+        base_result = base.get("result") if base else None
+        results.append({
+            "testcase_id": tid,
+            "testcase_name": tcs.get(tid, {}).get("name", "(deleted test case)"),
+            "result": cur_result,
+            "score": cur.get("overall_score") if cur else None,
+            "eval_id": cur.get("id") if cur else None,
+            "eval_version": cur.get("bassett_version") if cur else None,
+            "baseline_result": base_result,
+            "baseline_score": base.get("score") if base else None,
+            "delta": _delta_status(base_result, cur_result),
+        })
+
+    passed = len([r for r in results if r["result"] in PASS_SET])
+    failed = len([r for r in results if r["result"] in FAIL_SET])
+    improved = len([r for r in results if r["delta"] == "improved"])
+    worsened = len([r for r in results if r["delta"] == "regressed"])
+    unchanged = len([r for r in results if r["delta"] in ("still_pass", "still_fail", "unchanged")])
+    not_evaluated = len([r for r in results if r["delta"] == "not_evaluated"])
+
+    run = {
+        "id": new_id(), "suite_id": id, "suite_name": suite.get("name", ""),
+        "bassett_version": version, "environment": body.get("environment", "Production"),
+        "notes": body.get("notes", ""), "run_date": now_iso()[:10],
+        "total": len(results), "passed": passed, "failed": failed,
+        "improved": improved, "worsened": worsened, "unchanged": unchanged,
+        "newly_failing": worsened, "not_evaluated": not_evaluated,
+        "unresolved": failed,
+        "baseline_run_id": (baseline_run or {}).get("id"),
+        "baseline_version": (baseline_run or {}).get("bassett_version"),
+        "results": results, "locked": True,
+        "created_at": now_iso(), "created_by": user["name"],
+    }
+    await db.regression_runs.insert_one(dict(run))
+    await log_activity("regression_runs", run["id"], "executed", user,
+                       f"{suite.get('name', '')} on {version}: {passed} passed / {failed} failed / {worsened} regressed")
+    return run
+
 
 @api.post("/import/testcases")
 async def import_testcases(body: Dict[str, Any], user=Depends(require_writer)):

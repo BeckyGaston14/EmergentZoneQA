@@ -120,13 +120,20 @@ User provided a 13-priority spec (trustworthy metrics, test runs, workflow, rete
 - P6: extended evidence schema fields (jurisdiction, issuing authority, superseded date, verified by/date, page number, conflicting evidence links, source URL) — evidence form unchanged.
 - P7: per-turn evaluation references; pre-run confirmation dialog for Run All Models.
 - P9: filters for failure mode/root cause/municipality/project/assignee/version/environment; due dates.
-- P10: operational regression suites (create/edit suites, initiate runs, per-result classification, baseline compare, promote fixed finding to regression test) — summaries remain read-only.
-- P13: assignments, threaded comments/@mentions, My Assignments page, Audit History admin page.
+
+## Implemented (2026-02 session 3 — Operational Regression Suites + Assignments & Threaded Comments) — tested 21/21 new pytest + 140 cumulative green + UI E2E (iteration_8 GREEN)
+- **P10 Operational Regression Suites**: `POST /api/regression/suites/{id}/execute {bassett_version, environment, notes, baseline_run_id?}` snapshots the latest Bassett evaluation per suite test case, compares against baseline (explicit run or auto = latest prior snapshot run), computes per-test delta (improved / regressed / still_pass / still_fail / new / not_evaluated) + aggregates (passed/failed/improved/worsened/newly_failing/not_evaluated). Runs stored with embedded `results[]`, `locked:true` — PUT always 403, DELETE admin-only. Regression page rebuilt: suite CRUD (New/Edit modal with searchable test case checkboxes), Run Suite modal (version/environment/baseline shadcn selects, notes), expandable Run History rows with per-test baseline-vs-current table + delta chips, lock icons, legacy-run explanation for pre-operationalization v1.8/v1.9 rows. Seeded `Bassett v2.0` version (status Upcoming-style, NOT active — v1.9 remains active version) + one v2.0 demo snapshot run.
+- **P13 Assignments**: `POST /api/assign {entity_type: testcases|findings|evaluations, entity_id, assignee_id|null}` sets assignee_id/name + assigned_by/at, logs activity, validates user. UI: AssigneePicker component in TestCaseDetail sticky bar + Findings detail panel; orange @Name chip on finding list rows; viewers see read-only text.
+- **P13 Threaded Comments with @mentions**: comments excluded from generic CRUD (explicit routes now authoritative). `POST /api/comments` accepts parent_id (replies flatten to one level — reply-to-reply attaches to root) + mentions[] (validated against users); logs "commented" activity on testcases/findings. `DELETE /api/comments/{id}` = soft delete (author or admin/qa_manager) preserving thread. UI: CommentsThread component (composer with @ autocomplete dropdown, orange mention highlighting, inline replies, delete) on TestCaseDetail "Discussion" tab (with count badge) + Findings detail panel.
+- Fixed stale test: test_iter6 release-decision now supplies override rationale + risk_accepted (matches iter7 hardened contract).
+- Test suite: /app/backend/tests/test_iter8_regression_collab.py (21).
 
 ## Backlog / Remaining (P1/P2)
 - P1: User pastes Bassett API key in Admin → Integrations to activate Bassett live runs (only remaining step for feature 5).
 - P1: Saved views for other list pages (findings, municipalities).
-- P2: In-app notifications (+ future Slack/email), peer-review/double-review & disagreement tracking, bulk import from existing Lovable app, weekly leadership digest email.
+- P2: Double Review & Disagreement Tracking for Criticality-5 tests; In-app notifications (+ future Slack/email) incl. @mention inbox; Calendar tied to real assignment due dates; My Assignments page; Audit History admin page; promote-fixed-finding-to-regression-suite shortcut.
+- P2: Backend refactor — split server.py (~1650 lines) into /app/backend/routes modules.
+- P2: bulk import from existing Lovable app, weekly leadership digest email.
 
 ## Next Tasks
 See Next Action Items in finish summary.
