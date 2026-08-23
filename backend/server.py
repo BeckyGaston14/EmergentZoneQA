@@ -344,6 +344,8 @@ async def crud_get(coll, id):
 
 async def crud_create(coll, body, user):
     doc = dict(body)
+    if coll == "versions" and user.get("role") not in ("admin", "qa_manager"):
+        raise HTTPException(403, "Only administrators and QA managers can manage Bassett versions")
     if coll == "versions":
         if not str(doc.get("name") or "").strip() or not str(doc.get("release_number") or "").strip():
             raise HTTPException(400, "Version name and release number are required")
@@ -368,6 +370,8 @@ async def crud_create(coll, body, user):
     return clean(doc)
 
 async def crud_update(coll, id, body, user):
+    if coll == "versions" and user.get("role") not in ("admin", "qa_manager"):
+        raise HTTPException(403, "Only administrators and QA managers can manage Bassett versions")
     if coll == "versions":
         cfg = await db.config.find_one({"id": "global"}, {"_id": 0}) or DEFAULT_CONFIG
         if body.get("version_type") and body["version_type"] not in cfg.get("version_types", []):
@@ -396,6 +400,8 @@ async def crud_update(coll, id, body, user):
     return clean(res)
 
 async def crud_delete(coll, id, user):
+    if coll == "versions" and user.get("role") not in ("admin", "qa_manager"):
+        raise HTTPException(403, "Only administrators and QA managers can manage Bassett versions")
     if coll == "versions":
         existing = await db.versions.find_one({"id": id}, {"_id": 0})
         if not existing:
@@ -578,9 +584,12 @@ async def assign_entity(body: Dict[str, Any], user=Depends(require_writer)):
         raise HTTPException(404, f"{etype} not found")
     assignee_id = body.get("assignee_id")
     if assignee_id:
-        assignee = await db.users.find_one({"id": assignee_id}, {"_id": 0, "id": 1, "name": 1})
+        assignee = await db.users.find_one(
+            {"id": assignee_id, "active": {"$ne": False}, "deleted_at": {"$exists": False}},
+            {"_id": 0, "id": 1, "name": 1}
+        )
         if not assignee:
-            raise HTTPException(404, "Assignee user not found")
+            raise HTTPException(404, "Active assignee user not found")
         fields = {"assignee_id": assignee["id"], "assignee_name": assignee["name"],
                   "assigned_by": user["name"], "assigned_at": now_iso(), "updated_at": now_iso()}
         action = f"assigned to {assignee['name']}"
