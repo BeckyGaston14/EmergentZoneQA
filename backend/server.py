@@ -1549,13 +1549,22 @@ async def init_storage(force: bool = False):
 
 ALLOWED_EXT = {"pdf", "png", "jpg", "jpeg", "gif", "webp", "txt", "csv"}
 MAX_UPLOAD = 20 * 1024 * 1024  # 20 MB
-ATTACH_ENTITIES = {"finding", "evidence", "testcase"}
+ATTACH_ENTITY_COLLECTIONS = {
+    "finding": "findings",
+    "evidence": "evidence",
+    "testcase": "testcases",
+    "project": "projects",
+}
+ATTACH_ENTITIES = set(ATTACH_ENTITY_COLLECTIONS)
 
 @api.post("/attachments/upload")
 async def upload_attachment(entity_type: str = Form(...), entity_id: str = Form(...),
                             file: UploadFile = File(...), user=Depends(require_writer)):
     if entity_type not in ATTACH_ENTITIES:
         raise HTTPException(400, "Invalid entity_type")
+    parent = await db[ATTACH_ENTITY_COLLECTIONS[entity_type]].find_one({"id": entity_id}, {"_id": 1})
+    if not parent:
+        raise HTTPException(404, f"{entity_type.title()} not found")
     ext = file.filename.rsplit(".", 1)[-1].lower() if "." in (file.filename or "") else ""
     if ext not in ALLOWED_EXT:
         raise HTTPException(400, f"File type .{ext} not allowed. Allowed: {', '.join(sorted(ALLOWED_EXT))}")
