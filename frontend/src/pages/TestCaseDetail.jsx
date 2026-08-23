@@ -151,11 +151,6 @@ export default function TestCaseDetail() {
                 <Link to={`/testcases/${id}/variants`} className="text-xs font-semibold text-[var(--orange)] hover:underline" data-testid="compare-family-link">Compare family →</Link>
               </>
             )}
-            {variants.length > 0 && (
-              <Link to={`/testcases/${id}/variants`} className="text-xs font-semibold bg-indigo-50 border border-indigo-200 text-indigo-700 rounded-full px-2 py-0.5 flex items-center gap-1 hover:bg-indigo-100" data-testid="variant-count-chip">
-                <GitBranch size={11} /> Compare {variants.length} variant{variants.length > 1 ? "s" : ""} →
-              </Link>
-            )}
           </div>
           <h1 className="text-2xl font-bold font-display text-[var(--navy)]">{tc.name}</h1>
           <div className="text-sm text-muted-foreground mt-1">{project?.name} · {municipality ? `${municipality.name}, ${municipality.state}` : "No municipality"}{property ? ` · ${property.name}` : ""} · <span className="font-semibold text-[var(--navy)]">{tc.status}</span>{bassettEval?.bassett_version ? ` · ${bassettEval.bassett_version}` : ""}{tc.environment ? ` · ${tc.environment}` : ""}</div>
@@ -169,29 +164,28 @@ export default function TestCaseDetail() {
       </div>
       </div>
 
-      {/* Workflow indicator */}
-      <div className="bg-card border rounded-xl px-4 py-3 mb-5" data-testid="workflow-bar">
-        <div className="flex items-center gap-0 flex-wrap">
-          {STAGES.map((s, i) => (
-            <div key={s.key} className="flex items-center">
-              <div className="flex items-center gap-1.5">
-                <span title={`Step ${i + 1} of 6: ${s.label}${s.done ? " — complete" : s.req ? ` — ${s.req}` : ""}`} className={`h-5 w-5 rounded-full flex items-center justify-center text-[10px] font-bold ${s.done ? "bg-green-600 text-white" : i === currentStage ? "bg-[var(--orange)] text-white" : "bg-slate-200 text-slate-500"}`}>
-                  {s.done ? "✓" : i + 1}
-                </span>
-                <span className={`text-xs font-semibold ${i === currentStage ? "text-[var(--orange)]" : s.done ? "text-green-700" : "text-muted-foreground"}`}>{s.label}</span>
-              </div>
-              {i < STAGES.length - 1 && <div className={`h-px w-6 mx-2 ${s.done ? "bg-green-500" : "bg-slate-200"}`} />}
-            </div>
-          ))}
-          <div className="ml-auto flex items-center gap-3">
-            {currentStage < 5 && <span className="text-xs text-muted-foreground hidden md:inline">Next: {STAGES[currentStage].req}</span>}
-            <Button size="sm" className="bg-[var(--navy)] hover:bg-[#232f73]" data-testid="primary-action-btn"
-              onClick={() => { setTab(PRIMARY[currentStage].tab); PRIMARY[currentStage].action?.(); }}>
-              {PRIMARY[currentStage].label}
-            </Button>
+      {/* Compact derived workflow status (record-based, replaces the old 6-step bar) */}
+      {(() => {
+        const complete = STAGES[5].done;
+        const s = STAGES[currentStage];
+        const label = complete
+          ? (latestRetest ? `Workflow Complete — retest ${latestRetest.verdict}` : "Workflow Complete")
+          : currentStage === 4 ? "Reviewer Findings Required — evaluation failed"
+          : `${s.label} Incomplete — ${s.req}`;
+        return (
+          <div className={`rounded-xl border px-4 py-2.5 mb-5 flex items-center gap-3 flex-wrap ${complete ? "bg-green-50 border-green-300" : "bg-amber-50 border-amber-300"}`} data-testid="workflow-status-banner">
+            <span className={`h-2.5 w-2.5 rounded-full shrink-0 ${complete ? "bg-green-600" : "bg-[var(--orange)]"}`} aria-hidden="true" />
+            <span className={`text-sm font-semibold ${complete ? "text-green-800" : "text-amber-900"}`}>{label}</span>
+            <span className="text-xs text-muted-foreground hidden md:inline">Step {Math.min(currentStage + 1, 6)} of 6</span>
+            {!complete && canWrite && (
+              <Button size="sm" className="ml-auto bg-[var(--navy)] hover:bg-[#232f73]" data-testid="primary-action-btn"
+                onClick={() => { setTab(PRIMARY[currentStage].tab); PRIMARY[currentStage].action?.(); }}>
+                {PRIMARY[currentStage].label}
+              </Button>
+            )}
           </div>
-        </div>
-      </div>
+        );
+      })()}
 
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList className="flex-wrap h-auto">
@@ -231,9 +225,12 @@ export default function TestCaseDetail() {
               </h3>
               <div className="space-y-1.5">
                 {variants.map((v) => (
-                  <Link key={v.id} to={`/testcases/${v.id}`} className="flex items-center justify-between py-1.5 px-2 rounded-lg hover:bg-[var(--paper)] text-sm">
-                    <span className="font-medium text-[var(--navy)]">{v.name}</span>
-                    <span className="text-xs text-muted-foreground">{v.status}</span>
+                  <Link key={v.id} to={`/testcases/${v.id}`} className="flex items-center justify-between gap-2 py-1.5 px-2 rounded-lg hover:bg-[var(--paper)] text-sm">
+                    <span className="font-medium text-[var(--navy)] truncate">{v.name}</span>
+                    <span className="flex items-center gap-2 shrink-0">
+                      {v.latest_result ? <ResultBadge value={v.latest_result} /> : <span className="text-[10px] text-muted-foreground border rounded-full px-1.5 py-0.5">Not Evaluated</span>}
+                      <span className="text-xs text-muted-foreground">{v.status}</span>
+                    </span>
                   </Link>
                 ))}
               </div>

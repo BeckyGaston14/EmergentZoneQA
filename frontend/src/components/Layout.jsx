@@ -7,7 +7,7 @@ import {
   Flag, RefreshCw, FileText, Star, BarChart3, Settings, LogOut, ShieldCheck, Search, Trophy, Rocket, Briefcase,
   Swords, Grid3X3,
 } from "lucide-react";
-import { Input } from "./ui/input";
+import { GlobalSearch } from "./GlobalSearch";
 import { useState } from "react";
 
 const SECTIONS = [
@@ -61,7 +61,6 @@ const ROLE_LABEL = { admin: "Administrator", qa_manager: "QA Manager", tester: "
 export default function Layout({ children }) {
   const { user, logout } = useAuth();
   const nav = useNavigate();
-  const [q, setQ] = useState("");
   const { data: stats } = useQuery({ queryKey: ["stats"], queryFn: async () => (await api.get("/dashboard/stats")).data, staleTime: 30000 });
 
   return (
@@ -119,11 +118,7 @@ export default function Layout({ children }) {
 
       <div className="flex-1 ml-64 flex flex-col min-h-screen">
         <header className="h-14 bg-card/80 backdrop-blur border-b flex items-center px-6 gap-4 sticky top-0 z-20">
-          <form onSubmit={(e) => { e.preventDefault(); if (q.trim()) nav(`/testcases?q=${encodeURIComponent(q)}`); }} className="relative w-96 max-w-full">
-            <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-            <Input data-testid="global-search" value={q} onChange={(e) => setQ(e.target.value)}
-              placeholder="Search test cases, municipalities, findings…" className="pl-9 h-9 bg-[var(--paper)]" />
-          </form>
+          <GlobalSearch />
           <div className="ml-auto text-xs text-muted-foreground">Internal QA Platform · Zoneomics</div>
         </header>
         <main className="flex-1 p-6 max-w-[1500px] w-full">{children}</main>

@@ -313,6 +313,9 @@ async def testcase_full(id: str, user=Depends(get_current_user)):
     muni = await db.municipalities.find_one({"id": tc.get("municipality_id")}, {"_id": 0})
     prop = await db.properties.find_one({"id": tc.get("property_id")}, {"_id": 0})
     variants = await db.testcases.find({"variant_of": id}, {"_id": 0, "id": 1, "name": 1, "status": 1, "created_at": 1}).to_list(50)
+    for v in variants:
+        v_evals = await db.evaluations.find({"testcase_id": v["id"], "model": "Bassett"}, {"_id": 0, "final_result": 1, "created_at": 1}).sort("created_at", -1).to_list(1)
+        v["latest_result"] = v_evals[0]["final_result"] if v_evals else None
     parent = await db.testcases.find_one({"id": tc.get("variant_of")}, {"_id": 0, "id": 1, "name": 1}) if tc.get("variant_of") else None
     test_runs = await db.test_runs.find({"testcase_id": id}, {"_id": 0}).sort("run_date", -1).to_list(50)
     gold_stale_evidence = [ev.get("document_name", "evidence") for ev in evidence if ev.get("freshness_warning")]
@@ -1938,6 +1941,67 @@ async def integrity_repair(body: Dict[str, Any], user=Depends(get_current_user))
     await log_activity("integrity", eid, f"integrity repair · {key}", user,
                        f"{body.get('record_name', '')} — {detail}".strip(" —"))
     return {"ok": True, "key": key, "entity_id": eid, "detail": detail}
+
+# ---------- Global Search ----------
+@api.get("/search")
+async def global_search(q: str = "", user=Depends(get_current_user)):
+    q = q.strip()
+    if len(q) < 2:
+        return {"query": q, "groups": []}
+    rx = {"$regex": re.escape(q), "$options": "i"}
+    munis = {m["id"]: m for m in await crud_list("municipalities")}
+    projects = {p["id"]: p for p in await crud_list("projects")}
+
+    async def find(coll, fields, limit=5):
+        or_ = [{f: rx} for f in fields] + [{"id": q}]
+        return await db[coll].find({"$or": or_}, {"_id": 0}).to_list(limit)
+
+    groups = []
+    tcs = await find("testcases", ["name", "description", "prompt", "category"])
+    if tcs:
+        groups.append({"label": "Test Cases", "items": [
+            {"type": "Test Case", "id": t["id"], "name": t.get("name", ""), "link": f"/testcases/{t['id']}",
+             "context": " · ".join(x for x in [t.get("category"), munis.get(t.get("municipality_id"), {}).get("name")] if x),
+             "status": t.get("status"), "criticality": t.get("criticality")} for t in tcs]})
+    fs = await find("findings", ["title", "description", "root_cause", "failure_modes", "finding_type", "actual_behavior"])
+    if fs:
+        groups.append({"label": "Findings", "items": [
+            {"type": "Finding", "id": f["id"], "name": f.get("title", ""), "link": "/findings",
+             "context": " · ".join(x for x in [f.get("finding_type"), (", ".join(f.get("failure_modes", [])) if isinstance(f.get("failure_modes"), list) else f.get("failure_modes"))] if x),
+             "status": f.get("developer_status"), "criticality": f.get("criticality")} for f in fs]})
+    ps = await find("properties", ["name", "address", "zone_code"])
+    if ps:
+        groups.append({"label": "Properties", "items": [
+            {"type": "Property", "id": p["id"], "name": p.get("name") or p.get("address", ""), "link": "/properties",
+             "context": " · ".join(x for x in [p.get("address"), munis.get(p.get("municipality_id"), {}).get("name")] if x),
+             "status": None, "criticality": None} for p in ps]})
+    ms = await find("municipalities", ["name", "state", "ordinance_source"])
+    if ms:
+        groups.append({"label": "Municipalities", "items": [
+            {"type": "Municipality", "id": m["id"], "name": f"{m.get('name', '')}, {m.get('state', '')}", "link": "/municipalities",
+             "context": m.get("ordinance_source", ""), "status": None, "criticality": None} for m in ms]})
+    prj = await find("projects", ["name", "description", "goal"])
+    if prj:
+        groups.append({"label": "Projects", "items": [
+            {"type": "Project", "id": p["id"], "name": p.get("name", ""), "link": "/projects",
+             "context": (p.get("description") or "")[:60], "status": p.get("status"), "criticality": None} for p in prj]})
+    evs = await find("evidence", ["document_name", "citation", "relevant_text", "jurisdiction"])
+    if evs:
+        groups.append({"label": "Evidence", "items": [
+            {"type": "Evidence", "id": e["id"], "name": e.get("document_name", ""), "link": "/evidence",
+             "context": " · ".join(x for x in [e.get("citation"), munis.get(e.get("municipality_id"), {}).get("name")] if x),
+             "status": e.get("verification_status"), "criticality": None} for e in evs]})
+    suites = await find("regression_suites", ["name", "description"])
+    if suites:
+        groups.append({"label": "Regression Suites", "items": [
+            {"type": "Regression Suite", "id": s["id"], "name": s.get("name", ""), "link": "/regression",
+             "context": f"{len(s.get('testcase_ids', []))} tests", "status": None, "criticality": None} for s in suites]})
+    demos = await find("demos", ["use_case", "why_good"])
+    if demos:
+        groups.append({"label": "Demo Library", "items": [
+            {"type": "Demo", "id": d["id"], "name": d.get("use_case", ""), "link": "/demos",
+             "context": d.get("bassett_version", ""), "status": d.get("status"), "criticality": None} for d in demos]})
+    return {"query": q, "groups": groups, "total": sum(len(g["items"]) for g in groups)}
 
 # ---------- Seed ----------
 @api.post("/seed")
