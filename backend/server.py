@@ -353,6 +353,8 @@ async def crud_create(coll, body, user):
     doc["created_at"] = now_iso()
     doc["created_by"] = user["name"]
     doc["updated_at"] = now_iso()
+    if coll == "versions" and doc.get("active"):
+        await db.versions.update_many({}, {"$set": {"active": False}})
     await db[coll].insert_one(doc)
     await log_activity(coll, doc["id"], "created", user, doc.get("name") or doc.get("title") or "")
     return clean(doc)
@@ -377,6 +379,8 @@ async def crud_update(coll, id, body, user):
             raise HTTPException(403, "Regression runs are locked historical records and cannot be edited")
     body = {k: v for k, v in body.items() if k not in ("id", "created_at", "created_by", "_id")}
     body["updated_at"] = now_iso()
+    if coll == "versions" and body.get("active"):
+        await db.versions.update_many({"id": {"$ne": id}}, {"$set": {"active": False}})
     res = await db[coll].find_one_and_update({"id": id}, {"$set": body}, return_document=True)
     if not res:
         raise HTTPException(404, "Not found")
@@ -384,6 +388,24 @@ async def crud_update(coll, id, body, user):
     return clean(res)
 
 async def crud_delete(coll, id, user):
+    if coll == "versions":
+        existing = await db.versions.find_one({"id": id}, {"_id": 0})
+        if not existing:
+            raise HTTPException(404, "Version not found")
+        name = existing.get("name")
+        checks = {
+            "evaluations": {"bassett_version": name},
+            "responses": {"model_version": name},
+            "findings": {"version_found": name},
+            "retests": {"$or": [{"original_bassett_version": name}, {"new_bassett_version": name}]},
+            "regression_runs": {"bassett_version": name},
+            "release_decisions": {"version": name},
+        }
+        references = {collection: await db[collection].count_documents(query)
+                      for collection, query in checks.items()}
+        references = {collection: count for collection, count in references.items() if count}
+        if references:
+            raise HTTPException(409, f"Version is used by historical records and cannot be deleted: {references}")
     if coll == "regression_runs":
         existing = await db[coll].find_one({"id": id}, {"_id": 0, "locked": 1})
         if existing and existing.get("locked") and user.get("role") != "admin":
