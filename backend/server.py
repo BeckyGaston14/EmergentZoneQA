@@ -64,6 +64,8 @@ async def get_current_user(request: Request):
     user = await db.users.find_one({"id": payload["sub"]}, {"_id": 0, "password_hash": 0})
     if not user:
         raise HTTPException(401, "User not found")
+    if user.get("active") is False or user.get("deleted_at"):
+        raise HTTPException(403, "This account is inactive")
     return user
 
 def require_roles(*roles):
@@ -94,6 +96,8 @@ class LoginIn(BaseModel):
 @api.post("/auth/register")
 async def register(body: RegisterIn, response: Response, admin=Depends(require_roles("admin"))):
     email = body.email.lower()
+    if body.role not in ("admin", "qa_manager", "tester", "developer", "viewer"):
+        raise HTTPException(400, "Invalid role")
     if await db.users.find_one({"email": email}):
         raise HTTPException(400, "Email already registered")
     user = {"id": new_id(), "email": email, "name": body.name, "role": body.role,
@@ -107,6 +111,8 @@ async def login(body: LoginIn, response: Response):
     user = await db.users.find_one({"email": email})
     if not user or not verify_password(body.password, user["password_hash"]):
         raise HTTPException(401, "Invalid email or password")
+    if user.get("active") is False or user.get("deleted_at"):
+        raise HTTPException(403, "This account is inactive")
     token = create_token(user)
     response.set_cookie("access_token", token, httponly=True, secure=True, samesite="none", max_age=604800, path="/")
     return {"token": token, "user": {k: user[k] for k in ("id", "email", "name", "role")}}
@@ -132,6 +138,8 @@ async def google_session(body: Dict[str, Any], response: Response):
                 "created_at": now_iso(), "active": True}
         await db.users.insert_one(dict(user))
     else:
+        if user.get("active") is False or user.get("deleted_at"):
+            raise HTTPException(403, "This account is inactive")
         await db.users.update_one({"email": email}, {"$set": {"picture": data.get("picture", "")}})
     token = create_token(user)
     response.set_cookie("access_token", token, httponly=True, secure=True, samesite="none", max_age=604800, path="/")
@@ -146,21 +154,137 @@ async def logout(response: Response):
 async def me(user=Depends(get_current_user)):
     return user
 
+USER_ROLES = ("admin", "qa_manager", "tester", "developer", "viewer")
+USER_REFERENCE_FIELDS = {
+    "testcases": ("assignee_id", "assigned_to_id", "created_by_id"),
+    "findings": ("assignee_id", "assigned_to_id", "created_by_id"),
+    "retests": ("reviewer_id", "assigned_to_id", "created_by_id"),
+    "regression_runs": ("started_by_id", "reviewer_id", "created_by_id"),
+    "comments": ("author_id",),
+    "attachments": ("uploaded_by_id",),
+    "calendar_events": ("owner_id", "created_by_id"),
+}
+
+async def _active_admin_count(exclude_id=None):
+    query = {"role": "admin", "active": {"$ne": False}, "deleted_at": {"$exists": False}}
+    if exclude_id:
+        query["id"] = {"$ne": exclude_id}
+    return await db.users.count_documents(query)
+
+async def _user_impact(user_id):
+    references = {}
+    for collection, fields in USER_REFERENCE_FIELDS.items():
+        per_collection = {}
+        for field in fields:
+            count = await db[collection].count_documents({field: user_id})
+            if count:
+                per_collection[field] = count
+        if per_collection:
+            references[collection] = per_collection
+    return {
+        "references": references,
+        "total_references": sum(sum(fields.values()) for fields in references.values()),
+    }
+
 @api.get("/users")
-async def list_users(user=Depends(get_current_user)):
-    return await db.users.find({}, {"_id": 0, "password_hash": 0}).to_list(1000)
+async def list_users(include_deleted: bool = False, user=Depends(get_current_user)):
+    query = {} if include_deleted and user.get("role") == "admin" else {"deleted_at": {"$exists": False}}
+    return await db.users.find(query, {"_id": 0, "password_hash": 0}).to_list(1000)
+
+@api.get("/users/{id}/impact")
+async def user_impact(id: str, admin=Depends(require_roles("admin"))):
+    target = await db.users.find_one({"id": id}, {"_id": 0, "password_hash": 0})
+    if not target:
+        raise HTTPException(404, "User not found")
+    return {**await _user_impact(id), "user": target}
+
+@api.put("/users/{id}")
+async def update_user(id: str, body: Dict[str, Any], admin=Depends(require_roles("admin"))):
+    target = await db.users.find_one({"id": id})
+    if not target or target.get("deleted_at"):
+        raise HTTPException(404, "User not found")
+    allowed = {}
+    if "name" in body:
+        name = str(body["name"]).strip()
+        if not name:
+            raise HTTPException(400, "Name is required")
+        allowed["name"] = name
+    if "email" in body:
+        email = str(body["email"]).strip().lower()
+        if not email:
+            raise HTTPException(400, "Email is required")
+        duplicate = await db.users.find_one({"email": email, "id": {"$ne": id}, "deleted_at": {"$exists": False}})
+        if duplicate:
+            raise HTTPException(409, "Another user already uses this email")
+        allowed["email"] = email
+    if "role" in body:
+        role = body["role"]
+        if role not in USER_ROLES:
+            raise HTTPException(400, "Invalid role")
+        if target.get("role") == "admin" and role != "admin" and await _active_admin_count(id) == 0:
+            raise HTTPException(409, "The last active administrator cannot be demoted")
+        allowed["role"] = role
+    if not allowed:
+        raise HTTPException(400, "No editable fields supplied")
+    allowed["updated_at"] = now_iso()
+    res = await db.users.find_one_and_update({"id": id}, {"$set": allowed},
+                                             projection={"_id": 0, "password_hash": 0}, return_document=True)
+    await log_activity("users", id, "profile updated", admin, ", ".join(sorted(allowed.keys())))
+    return res
 
 @api.put("/users/{id}/role")
 async def update_user_role(id: str, body: Dict[str, Any], admin=Depends(require_roles("admin"))):
-    role = body.get("role")
-    if role not in ("admin", "qa_manager", "tester", "developer", "viewer"):
-        raise HTTPException(400, "Invalid role")
-    res = await db.users.find_one_and_update({"id": id}, {"$set": {"role": role}},
-                                             projection={"_id": 0, "password_hash": 0}, return_document=True)
-    if not res:
+    return await update_user(id, {"role": body.get("role")}, admin)
+
+@api.post("/users/{id}/deactivate")
+async def deactivate_user(id: str, admin=Depends(require_roles("admin"))):
+    if id == admin["id"]:
+        raise HTTPException(409, "You cannot deactivate your own account")
+    target = await db.users.find_one({"id": id})
+    if not target or target.get("deleted_at"):
         raise HTTPException(404, "User not found")
-    await log_activity("users", id, f"role → {role}", admin)
-    return res
+    if target.get("role") == "admin" and await _active_admin_count(id) == 0:
+        raise HTTPException(409, "The last active administrator cannot be deactivated")
+    await db.users.update_one({"id": id}, {"$set": {"active": False, "deactivated_at": now_iso(),
+                                                     "deactivated_by": admin["id"], "updated_at": now_iso()}})
+    await log_activity("users", id, "deactivated", admin)
+    return {"ok": True}
+
+@api.post("/users/{id}/reactivate")
+async def reactivate_user(id: str, admin=Depends(require_roles("admin"))):
+    target = await db.users.find_one({"id": id, "deleted_at": {"$exists": False}})
+    if not target:
+        raise HTTPException(404, "User not found")
+    await db.users.update_one({"id": id}, {"$set": {"active": True, "updated_at": now_iso()},
+                                               "$unset": {"deactivated_at": "", "deactivated_by": ""}})
+    await log_activity("users", id, "reactivated", admin)
+    return {"ok": True}
+
+@api.delete("/users/{id}")
+async def delete_user(id: str, confirm: bool = False, admin=Depends(require_roles("admin"))):
+    if not confirm:
+        raise HTTPException(400, "Deletion requires confirm=true")
+    if id == admin["id"]:
+        raise HTTPException(409, "You cannot delete your own account")
+    target = await db.users.find_one({"id": id})
+    if not target or target.get("deleted_at"):
+        raise HTTPException(404, "User not found")
+    if target.get("active", True):
+        raise HTTPException(409, "Deactivate the user before deleting them")
+    if target.get("role") == "admin" and await _active_admin_count(id) == 0:
+        raise HTTPException(409, "The last active administrator cannot be deleted")
+    impact = await _user_impact(id)
+    # Soft-delete and anonymize authentication data. IDs remain intact so historical QA
+    # records, comments, evaluations, and audit trails never become orphaned.
+    tombstone = f"deleted-{id}@invalid.local"
+    await db.users.update_one({"id": id}, {"$set": {
+        "name": "Deleted User", "email": tombstone, "role": "viewer", "active": False,
+        "password_hash": "", "auth_provider": "deleted", "deleted_at": now_iso(),
+        "deleted_by": admin["id"], "updated_at": now_iso(),
+    }, "$unset": {"picture": ""}})
+    await log_activity("users", id, "deleted (history preserved)", admin,
+                       json.dumps({"previous_email": target.get("email"), **impact}))
+    return {"ok": True, "history_preserved": True, **impact}
 
 # ---------- Generic collection CRUD factory ----------
 COLLECTIONS = {
@@ -220,21 +344,55 @@ async def crud_get(coll, id):
 
 async def crud_create(coll, body, user):
     doc = dict(body)
+    if coll == "versions" and user.get("role") not in ("admin", "qa_manager"):
+        raise HTTPException(403, "Only administrators and QA managers can manage Bassett versions")
+    if coll == "versions":
+        if not str(doc.get("name") or "").strip() or not str(doc.get("release_number") or "").strip():
+            raise HTTPException(400, "Version name and release number are required")
+        doc["name"] = str(doc["name"]).strip()
+        doc["release_number"] = str(doc["release_number"]).strip()
+        cfg = await db.config.find_one({"id": "global"}, {"_id": 0}) or DEFAULT_CONFIG
+        if doc.get("version_type") and doc["version_type"] not in cfg.get("version_types", []):
+            raise HTTPException(400, "Invalid Bassett version type")
+        if doc.get("release_channel") and doc["release_channel"] not in cfg.get("release_channels", []):
+            raise HTTPException(400, "Invalid release channel")
+        duplicate = await db.versions.find_one({"$or": [{"name": doc.get("name")}, {"release_number": doc.get("release_number")}]})
+        if duplicate:
+            raise HTTPException(409, "A Bassett version with this name or release number already exists")
     doc["id"] = doc.get("id") or new_id()
     doc["created_at"] = now_iso()
     doc["created_by"] = user["name"]
     doc["updated_at"] = now_iso()
+    if coll == "versions" and doc.get("active"):
+        await db.versions.update_many({}, {"$set": {"active": False}})
     await db[coll].insert_one(doc)
     await log_activity(coll, doc["id"], "created", user, doc.get("name") or doc.get("title") or "")
     return clean(doc)
 
 async def crud_update(coll, id, body, user):
+    if coll == "versions" and user.get("role") not in ("admin", "qa_manager"):
+        raise HTTPException(403, "Only administrators and QA managers can manage Bassett versions")
+    if coll == "versions":
+        cfg = await db.config.find_one({"id": "global"}, {"_id": 0}) or DEFAULT_CONFIG
+        if body.get("version_type") and body["version_type"] not in cfg.get("version_types", []):
+            raise HTTPException(400, "Invalid Bassett version type")
+        if body.get("release_channel") and body["release_channel"] not in cfg.get("release_channels", []):
+            raise HTTPException(400, "Invalid release channel")
+        duplicate_filters = []
+        if body.get("name"):
+            duplicate_filters.append({"name": body["name"]})
+        if body.get("release_number"):
+            duplicate_filters.append({"release_number": body["release_number"]})
+        if duplicate_filters and await db.versions.find_one({"id": {"$ne": id}, "$or": duplicate_filters}):
+            raise HTTPException(409, "A Bassett version with this name or release number already exists")
     if coll == "regression_runs":
         existing = await db[coll].find_one({"id": id}, {"_id": 0, "locked": 1})
         if existing and existing.get("locked"):
             raise HTTPException(403, "Regression runs are locked historical records and cannot be edited")
     body = {k: v for k, v in body.items() if k not in ("id", "created_at", "created_by", "_id")}
     body["updated_at"] = now_iso()
+    if coll == "versions" and body.get("active"):
+        await db.versions.update_many({"id": {"$ne": id}}, {"$set": {"active": False}})
     res = await db[coll].find_one_and_update({"id": id}, {"$set": body}, return_document=True)
     if not res:
         raise HTTPException(404, "Not found")
@@ -242,6 +400,26 @@ async def crud_update(coll, id, body, user):
     return clean(res)
 
 async def crud_delete(coll, id, user):
+    if coll == "versions" and user.get("role") not in ("admin", "qa_manager"):
+        raise HTTPException(403, "Only administrators and QA managers can manage Bassett versions")
+    if coll == "versions":
+        existing = await db.versions.find_one({"id": id}, {"_id": 0})
+        if not existing:
+            raise HTTPException(404, "Version not found")
+        name = existing.get("name")
+        checks = {
+            "evaluations": {"bassett_version": name},
+            "responses": {"model_version": name},
+            "findings": {"version_found": name},
+            "retests": {"$or": [{"original_bassett_version": name}, {"new_bassett_version": name}]},
+            "regression_runs": {"bassett_version": name},
+            "release_decisions": {"version": name},
+        }
+        references = {collection: await db[collection].count_documents(query)
+                      for collection, query in checks.items()}
+        references = {collection: count for collection, count in references.items() if count}
+        if references:
+            raise HTTPException(409, f"Version is used by historical records and cannot be deleted: {references}")
     if coll == "regression_runs":
         existing = await db[coll].find_one({"id": id}, {"_id": 0, "locked": 1})
         if existing and existing.get("locked") and user.get("role") != "admin":
@@ -406,9 +584,12 @@ async def assign_entity(body: Dict[str, Any], user=Depends(require_writer)):
         raise HTTPException(404, f"{etype} not found")
     assignee_id = body.get("assignee_id")
     if assignee_id:
-        assignee = await db.users.find_one({"id": assignee_id}, {"_id": 0, "id": 1, "name": 1})
+        assignee = await db.users.find_one(
+            {"id": assignee_id, "active": {"$ne": False}, "deleted_at": {"$exists": False}},
+            {"_id": 0, "id": 1, "name": 1}
+        )
         if not assignee:
-            raise HTTPException(404, "Assignee user not found")
+            raise HTTPException(404, "Active assignee user not found")
         fields = {"assignee_id": assignee["id"], "assignee_name": assignee["name"],
                   "assigned_by": user["name"], "assigned_at": now_iso(), "updated_at": now_iso()}
         action = f"assigned to {assignee['name']}"
@@ -1368,13 +1549,22 @@ async def init_storage(force: bool = False):
 
 ALLOWED_EXT = {"pdf", "png", "jpg", "jpeg", "gif", "webp", "txt", "csv"}
 MAX_UPLOAD = 20 * 1024 * 1024  # 20 MB
-ATTACH_ENTITIES = {"finding", "evidence", "testcase"}
+ATTACH_ENTITY_COLLECTIONS = {
+    "finding": "findings",
+    "evidence": "evidence",
+    "testcase": "testcases",
+    "project": "projects",
+}
+ATTACH_ENTITIES = set(ATTACH_ENTITY_COLLECTIONS)
 
 @api.post("/attachments/upload")
 async def upload_attachment(entity_type: str = Form(...), entity_id: str = Form(...),
                             file: UploadFile = File(...), user=Depends(require_writer)):
     if entity_type not in ATTACH_ENTITIES:
         raise HTTPException(400, "Invalid entity_type")
+    parent = await db[ATTACH_ENTITY_COLLECTIONS[entity_type]].find_one({"id": entity_id}, {"_id": 1})
+    if not parent:
+        raise HTTPException(404, f"{entity_type.title()} not found")
     ext = file.filename.rsplit(".", 1)[-1].lower() if "." in (file.filename or "") else ""
     if ext not in ALLOWED_EXT:
         raise HTTPException(400, f"File type .{ext} not allowed. Allowed: {', '.join(sorted(ALLOWED_EXT))}")
@@ -2071,6 +2261,8 @@ DEFAULT_CONFIG = {
                      "Not Enough Evidence", "Not Evaluated"],
     "roles": ["admin", "qa_manager", "tester", "developer", "viewer"],
     "environments": ["Production", "Staging", "Development", "Experimental"],
+    "version_types": ["Major", "Minor", "Patch", "Hotfix", "Experimental"],
+    "release_channels": ["Production", "Staging", "Development", "Experimental"],
     "demo_statuses": ["Not Reviewed", "Potential Demo", "Needs Cleanup", "Approved", "Retired"],
     "annotation_types": ["Incorrect Fact", "Citation Problem", "Hallucination", "Outdated Regulation",
                          "Misinterpretation", "Incorrect Calculation", "Missing Context", "Unsupported Claim", "Other"],
@@ -2110,6 +2302,10 @@ async def startup():
             patch["integrations"] = DEFAULT_CONFIG["integrations"]
         if "annotation_types" not in cfg:
             patch["annotation_types"] = DEFAULT_CONFIG["annotation_types"]
+        if "version_types" not in cfg:
+            patch["version_types"] = DEFAULT_CONFIG["version_types"]
+        if "release_channels" not in cfg:
+            patch["release_channels"] = DEFAULT_CONFIG["release_channels"]
         if patch:
             await db.config.update_one({"id": "global"}, {"$set": patch})
     if await db.testcases.count_documents({}) == 0:

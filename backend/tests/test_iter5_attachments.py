@@ -8,6 +8,7 @@ import io
 import os
 import pytest
 import requests
+import uuid
 
 BASE_URL = os.environ.get("REACT_APP_BACKEND_URL", "https://bassett-qa-bench.preview.emergentagent.com").rstrip("/")
 
@@ -218,3 +219,65 @@ class TestEvidenceEntity:
         # but cannot upload
         up = _upload(viewer_headers, "evidence", evidence_id, "TEST_iter5_v_ev.txt", b"nope", "text/plain")
         assert up.status_code == 403
+
+
+# ---------- direct test case and testing project attachments ----------
+class TestTestCaseAndProjectAttachments:
+    def _round_trip(self, admin_headers, entity_type, collection, payload):
+        created = requests.post(f"{BASE_URL}/api/{collection}", headers=admin_headers, json=payload)
+        assert created.status_code == 200, created.text
+        entity_id = created.json()["id"]
+        attachment_id = None
+        try:
+            filename = f"TEST_attachment_{uuid.uuid4().hex[:8]}.png"
+            uploaded = _upload(admin_headers, entity_type, entity_id, filename, TINY_PNG, "image/png")
+            assert uploaded.status_code == 200, uploaded.text
+            attachment = uploaded.json()
+            attachment_id = attachment["id"]
+            _CREATED.append(attachment_id)
+            assert attachment["entity_type"] == entity_type
+            assert attachment["entity_id"] == entity_id
+
+            listed = requests.get(
+                f"{BASE_URL}/api/attachments",
+                params={"entity_type": entity_type, "entity_id": entity_id},
+                headers=admin_headers,
+            )
+            assert listed.status_code == 200
+            assert attachment_id in {item["id"] for item in listed.json()}
+
+            downloaded = requests.get(
+                f"{BASE_URL}/api/attachments/{attachment_id}/download",
+                headers=admin_headers,
+            )
+            assert downloaded.status_code == 200
+            assert downloaded.content == TINY_PNG
+        finally:
+            if attachment_id:
+                requests.delete(f"{BASE_URL}/api/attachments/{attachment_id}", headers=admin_headers)
+            requests.delete(f"{BASE_URL}/api/{collection}/{entity_id}", headers=admin_headers)
+
+    def test_testcase_image_attachment_round_trip(self, admin_headers):
+        self._round_trip(
+            admin_headers,
+            "testcase",
+            "testcases",
+            {"name": f"TEST attachment testcase {uuid.uuid4().hex[:8]}", "status": "Draft"},
+        )
+
+    def test_project_image_attachment_round_trip(self, admin_headers):
+        self._round_trip(
+            admin_headers,
+            "project",
+            "projects",
+            {"name": f"TEST attachment project {uuid.uuid4().hex[:8]}", "status": "Active"},
+        )
+
+    def test_upload_rejects_missing_parent_record(self, admin_headers):
+        missing_id = f"missing-{uuid.uuid4()}"
+        for entity_type in ("testcase", "project"):
+            response = _upload(
+                admin_headers, entity_type, missing_id,
+                f"TEST_missing_{entity_type}.txt", TINY_TXT, "text/plain",
+            )
+            assert response.status_code == 404

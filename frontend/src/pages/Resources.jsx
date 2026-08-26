@@ -5,7 +5,7 @@ import { useCollection } from "../lib/hooks";
 const MUNI_ADD = [{ key: "name", label: "Municipality" }, { key: "state", label: "State" }];
 
 export function Projects() {
-  return <ResourceList title="Testing Projects" singular="Testing Project" subtitle="Groups of related test cases." collection="projects"
+  return <ResourceList title="Testing Projects" singular="Testing Project" subtitle="Groups of related test cases." collection="projects" attachable="project"
     initial={{ status: "Active", priority: "Medium", completion: 0 }}
     columns={[
       { key: "name", label: "Project", render: (r) => <span className="font-semibold text-[var(--navy)]">{r.name}</span> },

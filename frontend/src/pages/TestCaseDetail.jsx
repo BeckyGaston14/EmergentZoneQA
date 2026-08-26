@@ -209,6 +209,10 @@ export default function TestCaseDetail() {
             ))}
           </div>
           <div className="bg-card border rounded-xl p-5">
+            <h3 className="font-semibold font-display text-[var(--navy)] mb-3">Test Case Documents & Images</h3>
+            <Attachments entityType="testcase" entityId={tc.id} canWrite={canWrite} />
+          </div>
+          <div className="bg-card border rounded-xl p-5">
             <h3 className="font-semibold font-display text-[var(--navy)] mb-3">Expected Behaviors</h3>
             {(tc.expected_behaviors || []).length === 0 && <p className="text-sm text-muted-foreground">None defined.</p>}
             {(tc.expected_behaviors || []).map((eb, i) => (
